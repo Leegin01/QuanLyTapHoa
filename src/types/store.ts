@@ -1,0 +1,283 @@
+export type ProductCategory =
+  | 'Đồ uống'
+  | 'Thực phẩm khô'
+  | 'Gia vị'
+  | 'Bánh kẹo'
+  | 'Hoá mỹ phẩm'
+  | 'Khác';
+
+export const PRODUCT_CATEGORIES: ProductCategory[] = [
+  'Đồ uống',
+  'Thực phẩm khô',
+  'Gia vị',
+  'Bánh kẹo',
+  'Hoá mỹ phẩm',
+  'Khác',
+];
+
+export interface Product {
+  id: string;
+  sku: string;
+  name: string;
+  category: ProductCategory;
+  unit: string;
+  costPrice: number;
+  sellPrice: number;
+  stock: number;
+  minStock: number;
+  expiryDate?: string;
+  packUnit?: string;
+  packSize?: number;
+  packPrice?: number;
+  wholesaleMinQty?: number;
+  wholesalePrice?: number;
+}
+
+export interface CartItem {
+  productId: string;
+  quantity: number;
+  unitMode?: 'unit' | 'pack';
+  isCustom?: boolean;
+  customName?: string;
+  customUnit?: string;
+  customPrice?: number;
+  customCost?: number;
+}
+
+export interface ParkedOrder {
+  id: string;
+  label: string;
+  items: CartItem[];
+  customerId: string;
+  discount: number;
+  note: string;
+  createdAt: string;
+}
+
+export interface InvoiceItem {
+  productId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  quantity: number;
+  unitMode?: 'unit' | 'pack';
+  baseQuantity?: number;
+  costPrice: number;
+  sellPrice: number;
+}
+
+export type PaymentMethod = 'cash' | 'transfer' | 'credit';
+
+export type EInvoiceProviderId =
+  | 'misa'
+  | 'viettel'
+  | 'vnpt'
+  | 'bkav'
+  | 'easyinvoice'
+  | 'fpt'
+  | 'custom';
+
+export interface EInvoiceProviderInfo {
+  id: EInvoiceProviderId;
+  name: string;
+  vendor: string;
+  protocol: string;
+  standard: string;
+  defaultEndpoint: string;
+  requiredEnvVars: string[];
+  notes: string;
+  serverConfigured: boolean;
+  envStatus?: Array<{ key: string; configured: boolean }>;
+}
+
+export type EInvoiceIssuanceMode = 'cash_register' | 'standard';
+
+export interface EInvoiceConfig {
+  provider: EInvoiceProviderId;
+  issuanceMode: EInvoiceIssuanceMode;
+  sellerTaxCode: string;
+  branchCode?: string;
+  taxAuthorityCode?: string;
+  templateCode: string;
+  invoiceSeries: string;
+  vatRate: number;
+  priceIncludesVat: boolean;
+  startingNumber: number;
+  autoIssueOnCheckout: boolean;
+}
+
+export interface EInvoiceResult {
+  provider: EInvoiceProviderId;
+  issuanceMode?: EInvoiceIssuanceMode;
+  mode: 'live' | 'xml';
+  templateCode: string;
+  invoiceSeries: string;
+  invoiceNumber: string;
+  lookupCode: string;
+  cqtCode: string;
+  issuedAt: string;
+  message: string;
+  xmlPayload: string;
+  providerPayload: unknown;
+}
+
+export interface Invoice {
+  id: string;
+  createdAt: string;
+  items: InvoiceItem[];
+  subtotal: number;
+  discount: number;
+  totalAmount: number;
+  totalCost: number;
+  paymentMethod: PaymentMethod;
+  customerId: string | null;
+  customerName: string;
+  buyerCompany?: string;
+  buyerTaxCode?: string;
+  buyerEmail?: string;
+  amountPaid: number;
+  note: string;
+  status?: 'completed' | 'voided';
+  eInvoice?: EInvoiceResult;
+  cashierId?: string;
+  cashierName?: string;
+  shiftId?: string;
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string;
+  address: string;
+  balance: number;
+  updatedAt: string;
+}
+
+export interface DebtTransaction {
+  id: string;
+  customerId: string;
+  type: 'charge' | 'payment';
+  amount: number;
+  paymentMethod?: 'cash' | 'transfer';
+  invoiceId?: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface StockInRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  unitCost: number;
+  totalCost: number;
+  supplier: string;
+  note: string;
+  createdAt: string;
+}
+
+export type StockAdjustmentReason = 'recount' | 'damaged' | 'expired' | 'internal';
+
+export interface StockAdjustmentRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  unit: string;
+  previousStock: number;
+  newStock: number;
+  delta: number;
+  reason: StockAdjustmentReason;
+  note: string;
+  createdAt: string;
+}
+
+export type CashbookEntryType = 'income' | 'expense';
+
+export interface CashbookEntry {
+  id: string;
+  type: CashbookEntryType;
+  category: string;
+  amount: number;
+  paymentMethod: 'cash' | 'transfer';
+  note: string;
+  createdAt: string;
+}
+
+export interface ShiftClosingRecord {
+  id: string;
+  closedAt: string;
+  openingCash: number;
+  cashSales: number;
+  cashDebtCollected: number;
+  cashOtherIncome: number;
+  cashExpenses: number;
+  expectedCash: number;
+  actualCash: number;
+  difference: number;
+  note: string;
+  staffId?: string;
+  staffName?: string;
+  shiftLabel?: string;
+  checkInAt?: string;
+  durationMinutes?: number;
+  transferSales?: number;
+  creditSales?: number;
+}
+
+export type StaffRole = 'owner' | 'cashier' | 'warehouse';
+
+export type StaffPermission =
+  | 'pos'
+  | 'voidInvoice'
+  | 'inventory'
+  | 'credit'
+  | 'cashbook'
+  | 'reports'
+  | 'einvoice'
+  | 'staffAdmin';
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  role: StaffRole;
+  phone: string;
+  pinHash: string;
+  permissions: StaffPermission[];
+  active: boolean;
+  createdAt: string;
+}
+
+export interface ActiveShift {
+  id: string;
+  staffId: string;
+  staffName: string;
+  staffRole: StaffRole;
+  shiftLabel: string;
+  checkInAt: string;
+  openingCash: number;
+  note: string;
+}
+
+export interface StoreSettings {
+  storeName: string;
+  phone: string;
+  address: string;
+  bankName: string;
+  bankAccount: string;
+  bankOwner: string;
+  openingCash: number;
+  githubRepo?: string;
+  githubBranch?: string;
+}
+
+export type ActiveView =
+  | 'pos'
+  | 'inventory'
+  | 'invoices'
+  | 'einvoice'
+  | 'credit'
+  | 'cashbook'
+  | 'staff'
+  | 'reports'
+  | 'guide';

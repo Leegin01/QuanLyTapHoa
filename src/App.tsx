@@ -1,0 +1,930 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  BookOpen,
+  BookUser,
+  CheckCircle2,
+  Clock,
+  FileCheck2,
+  Menu,
+  Package,
+  Printer,
+  ReceiptText,
+  ShieldCheck,
+  ShoppingCart,
+  Store,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { CameraScannerModal } from './components/CameraScannerModal';
+import { CashbookView } from './components/CashbookView';
+import { CreditLedgerView } from './components/CreditLedgerView';
+import { EInvoiceView } from './components/EInvoiceView';
+import { GuideView } from './components/GuideView';
+import { HardwareModal } from './components/HardwareModal';
+import { InventoryView } from './components/InventoryView';
+import { InvoicesView } from './components/InvoicesView';
+import { OperatorSwitchModal } from './components/OperatorSwitchModal';
+import { PosView } from './components/PosView';
+import { ReceiptModal } from './components/ReceiptModal';
+import { ReportsView } from './components/ReportsView';
+import { StaffShiftView } from './components/StaffShiftView';
+import { TransferQrModal } from './components/TransferQrModal';
+import {
+  OfflineIndicator,
+  WindowsUpdateModal,
+} from './components/WindowsUpdateModal';
+import { playScanBeepSound, useHardwareDevices } from './hooks/useHardwareDevices';
+import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
+import { useStoreState } from './hooks/useStoreState';
+import { ActiveView, Invoice, StaffPermission } from './types/store';
+import { findProductByScannedCode } from './utils/barcode';
+import { formatTimeOnly, formatVND } from './utils/format';
+
+const NAV_ITEMS: Array<{
+  id: ActiveView;
+  label: string;
+  icon: typeof ShoppingCart;
+  perm?: StaffPermission;
+}> = [
+  { id: 'pos', label: 'Bán hàng', icon: ShoppingCart, perm: 'pos' },
+  { id: 'inventory', label: 'Kho hàng', icon: Package, perm: 'inventory' },
+  { id: 'invoices', label: 'Hoá đơn', icon: ReceiptText, perm: 'pos' },
+  { id: 'einvoice', label: 'Hoá đơn điện tử', icon: FileCheck2, perm: 'einvoice' },
+  { id: 'credit', label: 'Sổ ghi nợ', icon: BookUser, perm: 'credit' },
+  { id: 'cashbook', label: 'Sổ quỹ Thu-Chi', icon: Wallet, perm: 'cashbook' },
+  { id: 'staff', label: 'Nhân viên & Ca', icon: Users },
+  { id: 'reports', label: 'Báo cáo & Cài đặt', icon: BarChart3, perm: 'reports' },
+  { id: 'guide', label: 'Hướng dẫn sử dụng', icon: BookOpen },
+];
+
+const VIEW_TITLES: Record<ActiveView, string> = {
+  pos: 'Quầy bán hàng nhanh',
+  inventory: 'Quản lý kho hàng',
+  invoices: 'Lịch sử hoá đơn',
+  einvoice: 'Kết nối hoá đơn điện tử',
+  credit: 'Sổ ghi nợ khách hàng',
+  cashbook: 'Sổ quỹ Thu - Chi & Kết ca',
+  staff: 'Nhân viên, Phân quyền & Ca làm',
+  reports: 'Báo cáo doanh thu & Cài đặt',
+  guide: 'Hướng dẫn sử dụng phần mềm',
+};
+
+export function App() {
+  const [activeView, setActiveView] = useState<ActiveView>('pos');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
+  const [transferQrSlip, setTransferQrSlip] = useState<{
+    amount: number;
+    reference: string;
+    notice?: string;
+  } | null>(null);
+  const [hardwareModalOpen, setHardwareModalOpen] = useState(false);
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [operatorModalOpen, setOperatorModalOpen] = useState(false);
+  const [windowsModalOpen, setWindowsModalOpen] = useState(false);
+  const [windowsModalTab, setWindowsModalTab] = useState<'windows' | 'github'>('windows');
+  const [resetEpoch, setResetEpoch] = useState(0);
+  const [externalScanNotice, setExternalScanNotice] = useState('');
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const showNotice = useCallback((msg: string, ms = 2600) => {
+    setExternalScanNotice(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setExternalScanNotice('');
+      noticeTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const store = useStoreState();
+
+  const todaySummary = useMemo(() => {
+    const todayStr = new Date().toDateString();
+    const todayOrders = store.invoices.filter(
+      (inv) => inv.status !== 'voided' && new Date(inv.createdAt).toDateString() === todayStr
+    );
+    return {
+      count: todayOrders.length,
+      revenue: todayOrders.reduce((s, inv) => s + inv.totalAmount, 0),
+    };
+  }, [store.invoices]);
+
+  const handleGlobalBarcodeScan = useCallback(
+    (rawCode: string) => {
+      const code = rawCode.trim();
+      if (!code) return;
+
+      // Support scanning invoice QR codes (e.g. HD-1005 or lookupCode)
+      const matchingInvoice = store.invoices.find(
+        (inv) =>
+          inv.id.toLowerCase() === code.toLowerCase() ||
+          inv.eInvoice?.lookupCode.toLowerCase() === code.toLowerCase()
+      );
+      if (matchingInvoice) {
+        setSelectedReceiptId(matchingInvoice.id);
+        showNotice(`Đã mở hoá đơn từ mã QR: ${matchingInvoice.id}`, 2500);
+        return;
+      }
+
+      const product = findProductByScannedCode(store.products, code);
+      if (!product) {
+        showNotice(`Không tìm thấy sản phẩm có mã: ${code}`, 2800);
+        return;
+      }
+
+      if (!store.hasPermission('pos')) {
+        showNotice(
+          `Đã quét mã "${product.name}" · Tồn kho: ${product.stock} ${product.unit}`,
+          2800
+        );
+        return;
+      }
+
+      if (product.stock <= 0) {
+        showNotice(`Sản phẩm "${product.name}" đã hết hàng.`, 2800);
+        return;
+      }
+
+      store.addToCart(product.id, 'unit');
+      if (activeView !== 'pos') {
+        setActiveView('pos');
+      }
+      showNotice(
+        `Đã quét & cộng tiền: ${product.name} (+${formatVND(product.sellPrice)})`,
+        2200
+      );
+    },
+    [store, activeView, showNotice]
+  );
+
+  const devices = useHardwareDevices({
+    onGlobalBarcodeScan: handleGlobalBarcodeScan,
+  });
+  const pwa = usePWAInstall();
+  const isOnline = useOnlineStatus();
+
+  const visibleNavItems = useMemo(
+    () => NAV_ITEMS.filter((item) => !item.perm || store.hasPermission(item.perm)),
+    [store]
+  );
+
+  useEffect(() => {
+    const allowed = visibleNavItems.some((item) => item.id === activeView);
+    if (!allowed && visibleNavItems.length > 0) {
+      setActiveView(visibleNavItems[0].id);
+    }
+  }, [visibleNavItems, activeView]);
+
+  const lowStockCount = store.products.filter((p) => p.stock <= p.minStock).length;
+  const selectedReceipt: Invoice | null = selectedReceiptId
+    ? store.invoices.find((i) => i.id === selectedReceiptId) ?? null
+    : null;
+
+  const handleSelectView = (view: ActiveView) => {
+    const targetNav = NAV_ITEMS.find((n) => n.id === view);
+    if (targetNav?.perm && !store.hasPermission(targetNav.perm)) {
+      showNotice('Tài khoản hiện tại chưa được cấp quyền truy cập mục này.', 2800);
+      return;
+    }
+    setActiveView(view);
+    setMobileMenuOpen(false);
+    setSelectedReceiptId(null);
+    setTransferQrSlip(null);
+  };
+
+  const handleReceiptCreated = (invoice: Invoice) => {
+    setTransferQrSlip(null);
+    setSelectedReceiptId(invoice.id);
+    if (store.eInvoiceConfig.autoIssueOnCheckout || invoice.buyerTaxCode) {
+      void store.issueEInvoice(invoice).then((res) => {
+        if (res.ok) {
+          showNotice(
+            `HĐĐT (${invoice.id}): Đã phát hành số ${res.result.invoiceNumber} (${res.result.provider.toUpperCase()}).`,
+            3800
+          );
+        } else {
+          showNotice(`HĐĐT (${invoice.id}): ${res.message}`, 4200);
+        }
+      });
+    }
+    const shouldAutoPrint =
+      devices.hardware.autoPrintOnCheckout ||
+      (invoice.paymentMethod === 'transfer' && devices.hardware.autoPrintTransferQr);
+    if (shouldAutoPrint) {
+      setTimeout(() => {
+        void devices.printInvoiceDirect(invoice, store.settings).then((outcome) => {
+          if (outcome.mode === 'pdf') {
+            showNotice(
+              outcome.fallbackFromThermal
+                ? `Máy in nhiệt ngắt kết nối — đã tự động lưu tệp PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`
+                : `Chưa kết nối máy in — đã tự động lưu tệp PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`,
+              3800
+            );
+          } else if (outcome.mode === 'escpos') {
+            showNotice(`Đã tự động in hoá đơn ${invoice.id} ra máy in nhiệt.`, 2600);
+          }
+        });
+      }, 220);
+    }
+  };
+
+  const handleQuickPrintInvoice = (invoice: Invoice) => {
+    setTransferQrSlip(null);
+    setSelectedReceiptId(invoice.id);
+    setTimeout(() => {
+      void devices.printInvoiceDirect(invoice, store.settings).then((outcome) => {
+        if (outcome.mode === 'pdf') {
+          showNotice(
+            `Chưa kết nối máy in — đã tự động lưu tệp PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`,
+            3600
+          );
+        } else if (outcome.mode === 'escpos') {
+          showNotice(`Đã gửi hoá đơn ${invoice.id} ra máy in nhiệt.`, 2600);
+        }
+      });
+    }, 200);
+  };
+
+  const handlePrintTransferQr = async (params: { amount: number; reference: string }) => {
+    if (params.amount <= 0 || !store.settings.bankAccount) return;
+    try {
+      const outcome = await devices.printTransferQrDirect({
+        settings: store.settings,
+        amount: params.amount,
+        reference: params.reference,
+      });
+      if (outcome.mode === 'escpos') {
+        showNotice('Đã in phiếu mã QR chuyển khoản ra máy in nhiệt.', 2500);
+        return;
+      }
+      if (outcome.mode === 'pdf') {
+        const msg = `Chưa kết nối máy in — đã tự động lưu tệp ${outcome.filename ?? 'VietQR.pdf'}.`;
+        setTransferQrSlip({ ...params, notice: msg });
+        showNotice(msg, 3600);
+        return;
+      }
+      setTransferQrSlip(params);
+      setTimeout(() => {
+        window.print();
+      }, 180);
+    } catch (err) {
+      showNotice(
+        err instanceof Error ? `Lỗi máy in: ${err.message}` : 'Không thể in phiếu QR.',
+        3000
+      );
+    }
+  };
+
+  const handleCameraDetected = (code: string) => {
+    if (devices.hardware.beepEnabled) {
+      playScanBeepSound();
+    }
+    handleGlobalBarcodeScan(code);
+  };
+
+  const handleResetDemo = () => {
+    store.resetDemoData();
+    devices.resetHardwareSettings();
+    setSelectedReceiptId(null);
+    setTransferQrSlip(null);
+    setResetModalOpen(false);
+    setResetEpoch((n) => n + 1);
+    showNotice('Đã khôi phục dữ liệu mẫu ban đầu.', 3600);
+  };
+
+  const handleResetFreshStart = () => {
+    store.resetForFreshStart();
+    setSelectedReceiptId(null);
+    setTransferQrSlip(null);
+    setResetModalOpen(false);
+    setResetEpoch((n) => n + 1);
+    showNotice('Đã xoá sạch hoá đơn, công nợ và tiền đầu ca về 0 đ (giữ lại sản phẩm).', 3600);
+  };
+
+  const handleResetBlankAll = () => {
+    store.resetBlankAll();
+    devices.resetHardwareSettings();
+    setSelectedReceiptId(null);
+    setTransferQrSlip(null);
+    setResetModalOpen(false);
+    setResetEpoch((n) => n + 1);
+    showNotice(
+      'Đã xoá trắng toàn bộ dữ liệu (0 sản phẩm, 0 khách hàng, 0 giao dịch). Bạn có thể bắt đầu nhập hàng thật của cửa hàng.',
+      4200
+    );
+  };
+
+  const handleImportBackup = (jsonText: string): boolean => {
+    const ok = store.importBackupJson(jsonText);
+    if (ok) {
+      setSelectedReceiptId(null);
+      setTransferQrSlip(null);
+      setResetEpoch((n) => n + 1);
+      showNotice('Đã khôi phục dữ liệu từ tệp sao lưu JSON thành công.', 3200);
+    }
+    return ok;
+  };
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-slate-200">
+        <div className="h-14 px-5 flex items-center gap-2.5 border-b border-slate-200">
+          <Store className="w-5 h-5 text-teal-700 shrink-0" />
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 truncate">
+            {store.settings.storeName}
+          </span>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectView(item.id)}
+                className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-teal-50 text-teal-800'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {item.id === 'inventory' && lowStockCount > 0 && (
+                  <span className="font-mono-tabular text-xs text-amber-700 font-semibold">
+                    {lowStockCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
+          <p className="font-medium text-slate-700 truncate">{store.settings.storeName}</p>
+          <p className="truncate">
+            HĐĐT: {store.eInvoiceConfig.provider.toUpperCase()} · MST{' '}
+            <span className="font-mono-tabular">
+              {store.eInvoiceConfig.sellerTaxCode || 'Chưa nhập'}
+            </span>
+          </p>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 md:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative w-64 max-w-full bg-white border-r border-slate-200 flex flex-col z-50">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200">
+              <span className="font-display text-base font-bold text-slate-900 truncate">
+                {store.settings.storeName}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900"
+                aria-label="Đóng menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
+              {visibleNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectView(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-md transition-colors ${
+                      active
+                        ? 'bg-teal-50 text-teal-800'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 md:pl-60 flex flex-col min-w-0">
+        <header className="h-14 sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-md"
+              aria-label="Mở menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <h1 className="font-display text-base font-semibold text-slate-900 truncate">
+              {VIEW_TITLES[activeView]}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 font-mono-tabular pr-2 border-r border-slate-200">
+              <span>Hôm nay:</span>
+              <span className="font-semibold text-slate-900">{todaySummary.count} đơn</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold text-teal-700">{formatVND(todaySummary.revenue)}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSelectView('staff')}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                store.activeShift
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+              title="Quản lý Check-in / Check-out ca làm việc"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              {store.activeShift
+                ? `${store.activeShift.shiftLabel} · ${formatTimeOnly(store.activeShift.checkInAt)}`
+                : 'Check-in ca'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOperatorModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              title="Đổi nhân viên trực hoặc khoá ca bằng PIN"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
+              <span className="max-w-[110px] truncate">{store.currentStaff.name}</span>
+            </button>
+
+            {activeView === 'pos' ? (
+              <button
+                type="button"
+                onClick={() => setHardwareModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5 text-teal-700" />
+                <span className="hidden sm:inline">Thiết bị quầy</span>
+              </button>
+            ) : store.hasPermission('pos') ? (
+              <button
+                type="button"
+                onClick={() => handleSelectView('pos')}
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors whitespace-nowrap"
+              >
+                Mở quầy bán hàng
+              </button>
+            ) : null}
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-4">
+          {store.storageWarning && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 text-xs text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>{store.storageWarning}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSelectView('reports')}
+                  className="px-3 py-1.5 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded hover:bg-amber-100"
+                >
+                  Sao lưu JSON ngay
+                </button>
+                <button
+                  type="button"
+                  onClick={store.clearStorageWarning}
+                  className="p-1 text-amber-700 hover:text-amber-950"
+                  aria-label="Ẩn cảnh báo"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+          {externalScanNotice && (
+            <div className="bg-teal-50 border border-teal-200 rounded-lg px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-teal-900">
+                <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+                <span>{externalScanNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExternalScanNotice('')}
+                className="p-1 text-teal-700 hover:text-teal-950"
+                aria-label="Ẩn thông báo"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {activeView === 'pos' && (
+            <PosView
+              key={`pos-${resetEpoch}`}
+              products={store.products}
+              customers={store.customers}
+              cart={store.cart}
+              parkedOrders={store.parkedOrders}
+              settings={store.settings}
+              eInvoiceConfig={store.eInvoiceConfig}
+              onAddToCart={store.addToCart}
+              onAddCustomItem={store.addCustomCartItem}
+              onUpdateCartQuantity={store.updateCartQuantity}
+              onToggleCartUnitMode={store.toggleCartItemUnitMode}
+              onRemoveFromCart={store.removeFromCart}
+              onClearCart={store.clearCart}
+              onParkOrder={store.parkCurrentOrder}
+              onResumeParkedOrder={store.resumeParkedOrder}
+              onDeleteParkedOrder={store.deleteParkedOrder}
+              onAddCustomer={store.addCustomer}
+              onCompleteSale={store.completeSale}
+              onReceiptCreated={handleReceiptCreated}
+              onOpenCameraScanner={() => setCameraModalOpen(true)}
+              onOpenHardwareModal={() => setHardwareModalOpen(true)}
+              onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
+              onOpenBankSettings={() => handleSelectView('reports')}
+              onToggleAutoEInvoice={(enabled) =>
+                store.updateEInvoiceConfig({
+                  ...store.eInvoiceConfig,
+                  autoIssueOnCheckout: enabled,
+                })
+              }
+              onOpenEInvoiceSettings={() => handleSelectView('einvoice')}
+              onOpenInventory={() => handleSelectView('inventory')}
+              modalOpen={Boolean(
+                selectedReceipt ||
+                  transferQrSlip ||
+                  hardwareModalOpen ||
+                  cameraModalOpen ||
+                  resetModalOpen ||
+                  operatorModalOpen
+              )}
+            />
+          )}
+
+          {activeView === 'inventory' && (
+            <InventoryView
+              key={`inventory-${resetEpoch}`}
+              products={store.products}
+              stockIns={store.stockIns}
+              stockAdjustments={store.stockAdjustments}
+              settings={store.settings}
+              onAddProduct={store.addProduct}
+              onUpdateProduct={store.updateProduct}
+              onRestockProduct={store.restockProduct}
+              onAdjustStock={store.adjustProductStock}
+              onDeleteProduct={store.deleteProduct}
+              onPrintTags={(tagItems, codeType) =>
+                devices.printPriceTagsDirect({
+                  products: tagItems,
+                  settings: store.settings,
+                  codeType,
+                })
+              }
+              onSaveTagsPdf={(tagItems, codeType) =>
+                devices.savePriceTagsAsPdf({
+                  products: tagItems,
+                  settings: store.settings,
+                  codeType,
+                })
+              }
+            />
+          )}
+
+          {activeView === 'invoices' && (
+            <InvoicesView
+              key={`invoices-${resetEpoch}`}
+              invoices={store.invoices}
+              onViewInvoice={(invoice) => setSelectedReceiptId(invoice.id)}
+              onPrintInvoice={handleQuickPrintInvoice}
+            />
+          )}
+
+          {activeView === 'einvoice' && (
+            <EInvoiceView
+              key={`einvoice-${resetEpoch}`}
+              config={store.eInvoiceConfig}
+              settings={store.settings}
+              invoices={store.invoices}
+              onUpdateConfig={store.updateEInvoiceConfig}
+              onIssueEInvoice={store.issueEInvoice}
+            />
+          )}
+
+          {activeView === 'credit' && (
+            <CreditLedgerView
+              key={`credit-${resetEpoch}`}
+              customers={store.customers}
+              debtTransactions={store.debtTransactions}
+              settings={store.settings}
+              onAddCustomer={store.addCustomer}
+              onUpdateCustomer={store.updateCustomer}
+              onDeleteCustomer={store.deleteCustomer}
+              onAddManualDebtCharge={store.addManualDebtCharge}
+              onRecordDebtPayment={store.recordDebtPayment}
+              onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
+            />
+          )}
+
+          {activeView === 'cashbook' && (
+            <CashbookView
+              key={`cashbook-${resetEpoch}`}
+              invoices={store.invoices}
+              debtTransactions={store.debtTransactions}
+              cashbookEntries={store.cashbookEntries}
+              shiftClosings={store.shiftClosings}
+              activeShift={store.activeShift}
+              currentStaff={store.currentStaff}
+              settings={store.settings}
+              onAddEntry={store.addCashbookEntry}
+              onDeleteEntry={store.deleteCashbookEntry}
+              onCheckInShift={store.checkInShift}
+              onCloseShift={store.closeShift}
+              onUpdateOpeningCash={(amount) =>
+                store.updateSettings({ ...store.settings, openingCash: amount })
+              }
+            />
+          )}
+
+          {activeView === 'staff' && (
+            <StaffShiftView
+              key={`staff-${resetEpoch}`}
+              staffMembers={store.staffMembers}
+              currentStaff={store.currentStaff}
+              canManageStaff={store.hasPermission('staffAdmin')}
+              canManageCashbook={store.hasPermission('cashbook')}
+              activeShift={store.activeShift}
+              shiftClosings={store.shiftClosings}
+              invoices={store.invoices}
+              debtTransactions={store.debtTransactions}
+              cashbookEntries={store.cashbookEntries}
+              settings={store.settings}
+              onOpenSwitchModal={() => setOperatorModalOpen(true)}
+              onCheckInShift={store.checkInShift}
+              onCloseShift={store.closeShift}
+              onAddStaffMember={store.addStaffMember}
+              onUpdateStaffMember={store.updateStaffMember}
+              onDeleteStaffMember={store.deleteStaffMember}
+            />
+          )}
+
+          {activeView === 'reports' && (
+            <ReportsView
+              key={`reports-${resetEpoch}`}
+              products={store.products}
+              invoices={store.invoices}
+              customers={store.customers}
+              cashbookEntries={store.cashbookEntries}
+              settings={store.settings}
+              onUpdateSettings={store.updateSettings}
+              onExportBackup={store.exportBackupJson}
+              onImportBackup={handleImportBackup}
+              onOpenResetModal={() => setResetModalOpen(true)}
+              onOpenHardwareModal={() => setHardwareModalOpen(true)}
+              printerLabel={devices.printerLabel}
+              printerConnected={devices.printerConnected}
+              onOpenWindowsUpdateModal={(tab = 'windows') => {
+                setWindowsModalTab(tab);
+                setWindowsModalOpen(true);
+              }}
+              pwaInstallable={pwa.isInstallable}
+              pwaInstalled={pwa.isInstalled}
+              pwaIsIOS={pwa.isIOS}
+              onTriggerNativeInstall={pwa.install}
+            />
+          )}
+
+          {activeView === 'guide' && (
+            <GuideView
+              onNavigate={handleSelectView}
+              onOpenHardwareModal={() => setHardwareModalOpen(true)}
+              onOpenCameraScanner={() => setCameraModalOpen(true)}
+              onOpenResetModal={() => setResetModalOpen(true)}
+            />
+          )}
+        </main>
+      </div>
+
+      <ReceiptModal
+        invoice={selectedReceipt}
+        settings={store.settings}
+        paperSize={devices.hardware.paperSize}
+        printerLabel={devices.printerLabel}
+        onPaperSizeChange={(size) => devices.updateHardware({ paperSize: size })}
+        onPrintInvoice={(inv) => devices.printInvoiceDirect(inv, store.settings)}
+        onSavePdf={(inv) => devices.saveInvoiceAsPdf(inv, store.settings)}
+        onClose={() => setSelectedReceiptId(null)}
+        onVoidInvoice={store.hasPermission('voidInvoice') ? store.voidInvoice : undefined}
+        onIssueEInvoice={
+          store.hasPermission('einvoice') ? (inv) => store.issueEInvoice(inv) : undefined
+        }
+      />
+
+      <TransferQrModal
+        slip={transferQrSlip}
+        settings={store.settings}
+        paperSize={devices.hardware.paperSize}
+        onClose={() => setTransferQrSlip(null)}
+        onPrintAgain={() => {
+          if (transferQrSlip) {
+            void handlePrintTransferQr({
+              amount: transferQrSlip.amount,
+              reference: transferQrSlip.reference,
+            });
+          }
+        }}
+        onSavePdf={(s) => {
+          const filename = devices.saveTransferQrAsPdf({
+            settings: store.settings,
+            amount: s.amount,
+            reference: s.reference,
+          });
+          setTransferQrSlip((prev) =>
+            prev ? { ...prev, notice: `Đã tải xuống tệp PDF: ${filename}` } : prev
+          );
+        }}
+      />
+
+      <HardwareModal
+        isOpen={hardwareModalOpen}
+        onClose={() => setHardwareModalOpen(false)}
+        hardware={devices.hardware}
+        printerLabel={devices.printerLabel}
+        printerConnected={devices.printerConnected}
+        serialScannerConnected={devices.serialScannerConnected}
+        lastScannedCode={devices.lastScannedCode}
+        statusMsg={devices.hardwareStatusMsg}
+        detected={devices.detected}
+        settings={store.settings}
+        onUpdateHardware={devices.updateHardware}
+        onScanDevices={() => void devices.refreshDetectedDevices({ autoReconnect: true, announce: true })}
+        onConnectSerialPrinter={() => void devices.connectSerialPrinter()}
+        onConnectUsbPrinter={() => void devices.connectUsbPrinter()}
+        onDisconnectPrinter={() => void devices.disconnectPrinter()}
+        onPrintTest={() => void devices.printTestPage(store.settings)}
+        onSaveTestPdf={() => void devices.saveTestPdfDirect(store.settings)}
+        onConnectSerialScanner={() => void devices.connectSerialScanner()}
+        onDisconnectSerialScanner={() => void devices.disconnectSerialScanner()}
+        onOpenCameraScanner={() => {
+          setHardwareModalOpen(false);
+          setCameraModalOpen(true);
+        }}
+      />
+
+      <OperatorSwitchModal
+        isOpen={operatorModalOpen}
+        onClose={() => setOperatorModalOpen(false)}
+        staffMembers={store.staffMembers}
+        currentStaff={store.currentStaff}
+        onSwitchOperator={store.switchOperator}
+        onOpenStaffAdmin={() => handleSelectView('staff')}
+      />
+
+      <CameraScannerModal
+        isOpen={cameraModalOpen}
+        onClose={() => setCameraModalOpen(false)}
+        onDetected={handleCameraDetected}
+      />
+
+      <WindowsUpdateModal
+        key={`win-upd-${windowsModalOpen}-${windowsModalTab}`}
+        isOpen={windowsModalOpen}
+        onClose={() => setWindowsModalOpen(false)}
+        initialTab={windowsModalTab}
+        isInstallable={pwa.isInstallable}
+        isInstalled={pwa.isInstalled}
+        canUpdateSystem={store.hasPermission('reports')}
+        settings={store.settings}
+        onUpdateSettings={store.updateSettings}
+        onTriggerNativeInstall={pwa.install}
+        onRefreshServiceWorker={pwa.refreshServiceWorker}
+      />
+
+      <OfflineIndicator isOnline={isOnline} />
+
+      {/* Reset Data Confirmation Modal */}
+      {resetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-data-title"
+        >
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600" />
+                <h3 id="reset-data-title" className="text-sm font-semibold text-slate-900">
+                  Reset dữ liệu về ban đầu
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                className="p-1 text-slate-500 hover:text-slate-900"
+                aria-label="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Chọn cách khôi phục dữ liệu bạn muốn thực hiện. Thao tác này sẽ cập nhật trực tiếp
+                trên trình duyệt hiện tại (bạn nên tải sao lưu JSON trước nếu cần giữ dữ liệu cũ).
+              </p>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={handleResetBlankAll}
+                  className="w-full text-left p-3.5 bg-red-50 border border-red-200 rounded-md hover:bg-red-100/70 transition-colors"
+                >
+                  <p className="text-xs font-semibold text-red-800">
+                    1. Xoá trắng toàn bộ dữ liệu (Về 0 hoàn toàn)
+                  </p>
+                  <p className="text-[11px] text-red-700 mt-1">
+                    Xoá sạch 100% sản phẩm, khách hàng, hoá đơn, công nợ, thu chi, ngân hàng và
+                    MST về trạng thái trống hoàn toàn để bạn tự nhập liệu mới cho cửa hàng.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleResetFreshStart}
+                  className="w-full text-left p-3.5 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100 transition-colors"
+                >
+                  <p className="text-xs font-semibold text-slate-900">
+                    2. Làm mới sổ bán hàng (Giữ nguyên sản phẩm &amp; cài đặt)
+                  </p>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Xoá sạch hoá đơn, công nợ, thu chi và phiếu nhập kho, giữ lại danh mục hàng hoá
+                    hiện có để bắt đầu bán từ 0 đ.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleResetDemo}
+                  className="w-full text-left p-3.5 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100 transition-colors"
+                >
+                  <p className="text-xs font-semibold text-slate-900">
+                    3. Khôi phục dữ liệu mẫu tham khảo
+                  </p>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Nạp lại bộ sản phẩm, hoá đơn và khách hàng mẫu ban đầu để xem thử tính năng.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100"
+              >
+                Huỷ bỏ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

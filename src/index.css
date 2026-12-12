@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  @page {
+    margin: 4mm;
+  }
+  html,
+  body,
+  #root,
+  [role="dialog"],
+  [role="dialog"] > div,
+  [role="dialog"] > div > div {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+  body * {
+    visibility: hidden;
+  }
+  #printable-receipt,
+  #printable-receipt * {
+    visibility: visible;
+  }
+  #printable-receipt {
+    position: absolute;
+    left: 0;
+    top: 0;
+    margin: 0 auto;
+    padding: 4mm !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+  #printable-receipt[data-paper="58mm"] {
+    width: 54mm;
+    font-size: 11px;
+  }
+  #printable-receipt[data-paper="80mm"] {
+    width: 76mm;
+    font-size: 12px;
+  }
+  #printable-receipt[data-paper="a4"] {
+    width: 100%;
+    max-width: 190mm;
+  }
+}
