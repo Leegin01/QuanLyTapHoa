@@ -1,5 +1,10 @@
 {
   "name": "Quản Lý Tạp Hoá",
   "description": "Phần mềm quản lý bán hàng, tồn kho, công nợ và doanh thu cho cửa hàng tạp hoá (v1.1).",
-  "requestFramePermissions": ["camera"]
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

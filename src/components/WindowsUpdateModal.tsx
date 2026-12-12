@@ -531,6 +531,45 @@ export function WindowsUpdateModal({
                 ) : null}
               </div>
 
+              {/* Direct Local Windows .exe Export (No GitHub needed) */}
+              <div className="p-3.5 rounded-md border border-slate-200 bg-white space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="font-semibold text-slate-900">
+                    Xuất file .exe trực tiếp trên máy tính Windows (Không cần GitHub)
+                  </p>
+                  <a
+                    href="/api/system/source-zip"
+                    download="quan-ly-tap-hoa-source.zip"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Tải bộ đóng gói xuất .exe (.zip)
+                  </a>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Vì máy chủ web hiện tại chạy trên hệ điều hành Linux nên không thể tự biên dịch
+                  trực tiếp bộ cài Chromium/Electron Windows <code>.exe</code> ngay trên trình duyệt.
+                  Để xuất file <strong>Setup .exe</strong> &amp; <strong>Portable .exe</strong> có
+                  ký số ngay trên máy Windows của bạn:
+                </p>
+                <ol className="list-decimal pl-4 space-y-1 text-[11px] text-slate-700 leading-relaxed">
+                  <li>
+                    Bấm <strong>Tải bộ đóng gói xuất .exe (.zip)</strong> và giải nén vào một thư mục
+                    trên Windows (cần có sẵn Node.js LTS).
+                  </li>
+                  <li>
+                    Mở thư mục <code>scripts</code>, chuột phải vào tệp{' '}
+                    <code>Xuat-File-EXE.ps1</code> → chọn <strong>Run with PowerShell</strong>{' '}
+                    (hoặc mở PowerShell tại thư mục gốc gõ <code>npm run build:exe</code>).
+                  </li>
+                  <li>
+                    Sau ~1–2 phút, toàn bộ tệp <strong>QuanLyTapHoa-Setup.exe</strong>,{' '}
+                    <strong>Portable.exe</strong> và chứng thư ký số <code>.cer</code> sẽ xuất hiện
+                    trong thư mục <code>release</code>.
+                  </li>
+                </ol>
+              </div>
+
               {/* Individual Signing Guide */}
               <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50 space-y-2.5">
                 <div className="flex items-center gap-2">
@@ -542,7 +581,7 @@ export function WindowsUpdateModal({
                 <ol className="list-decimal pl-4 space-y-1.5 text-slate-700 leading-relaxed">
                   <li>
                     <strong>Tự động ký số SHA-256 miễn phí cho máy quầy cá nhân:</strong> Khi bạn
-                    chưa có chứng thư công ty, workflow GitHub tự động tạo chữ ký số Authenticode
+                    chưa có chứng thư công ty, quy trình đóng gói tự động tạo chữ ký số Authenticode
                     SHA-256 kèm file <code>QuanLyTapHoa-RootCert.cer</code>. Trên máy tính bán hàng
                     của bạn, chỉ cần mở file <code>.cer</code> một lần → chọn{' '}
                     <strong>Install Certificate → Local Machine → Trusted Root Certification Authorities</strong>{' '}

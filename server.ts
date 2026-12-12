@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  EInvoiceIssueRequest,
-  EInvoiceProviderId,
+  type EInvoiceIssueRequest,
+  type EInvoiceProviderId,
   PROVIDERS,
   buildProviderPayload,
   buildTT78Xml,
@@ -337,28 +337,39 @@ export async function startServer(options: StartServerOptions = {}) {
   });
 
   const isElectron = process.env.ELECTRON_APP === '1';
-  if (process.env.NODE_ENV !== 'production' && !isElectron) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir =
-      options.staticDir ||
-      process.env.APP_DIST_DIR ||
-      path.join(__dirname, 'dist');
-    if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
-      app.use((req, res, next) => {
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
-          next();
-          return;
-        }
-        res.sendFile(path.join(distDir, 'index.html'));
+  const isProductionLike =
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.K_SERVICE) ||
+    process.env.npm_lifecycle_event === 'start' ||
+    isElectron;
+  const distDir =
+    options.staticDir ||
+    process.env.APP_DIST_DIR ||
+    path.join(__dirname, 'dist');
+
+  let useStatic = isProductionLike;
+  if (!useStatic) {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
       });
+      app.use(vite.middlewares);
+    } catch {
+      useStatic = true;
     }
+  }
+
+  if (useStatic && fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
   }
 
   const preferredPort = options.port ?? Number(process.env.PORT || 3000);
