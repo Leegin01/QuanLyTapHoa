@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BankPaymentEvent, Invoice, Product, StoreSettings } from '../types/store';
+import {
+  BankPaymentEvent,
+  Invoice,
+  PayOSDynamicQrResult,
+  PayOSStatus,
+  Product,
+  StoreSettings,
+} from '../types/store';
 import { normalizeScannedCode } from '../utils/barcode';
 import {
   EscPosEncoding,
@@ -106,6 +113,7 @@ export interface HardwareSettings {
   speakerWebhookEnabled: boolean;
   speakerWebhookUrl: string;
   speakerWebhookMethod: 'POST' | 'GET';
+  usePayosDynamicQr: boolean;
 }
 
 export interface DetectedHardwareInventory {
@@ -236,6 +244,7 @@ const DEFAULT_HARDWARE: HardwareSettings = {
   speakerWebhookEnabled: false,
   speakerWebhookUrl: '',
   speakerWebhookMethod: 'POST',
+  usePayosDynamicQr: true,
 };
 
 function loadHardwareSettings(): HardwareSettings {
@@ -266,6 +275,10 @@ function loadHardwareSettings(): HardwareSettings {
           parsed.speakerAutoAnnounceBankQr === undefined
             ? true
             : Boolean(parsed.speakerAutoAnnounceBankQr),
+        usePayosDynamicQr:
+          parsed.usePayosDynamicQr === undefined
+            ? true
+            : Boolean(parsed.usePayosDynamicQr),
       };
     }
   } catch {
@@ -362,6 +375,7 @@ export function useHardwareDevices(params: {
   const [lastSpeakerNotice, setLastSpeakerNotice] = useState<string>('');
   const [recentBankPayments, setRecentBankPayments] = useState<BankPaymentEvent[]>([]);
   const [bankWebhookHasSecret, setBankWebhookHasSecret] = useState<boolean>(false);
+  const [payosStatus, setPayosStatus] = useState<PayOSStatus | null>(null);
 
   const [detected, setDetected] = useState<DetectedHardwareInventory>(() => {
     const initial = loadHardwareSettings();
@@ -417,10 +431,11 @@ export function useHardwareDevices(params: {
 
   const refreshNetworkAndSpeakerStatus = useCallback(async () => {
     try {
-      const [netRes, spkRes, bankCfgRes, recentPayRes] = await Promise.all([
+      const [netRes, spkRes, bankCfgRes, payosCfgRes, recentPayRes] = await Promise.all([
         fetch('/api/hardware/network'),
         fetch('/api/hardware/speaker-config'),
         fetch('/api/payments/webhook-config'),
+        fetch('/api/payments/payos-config'),
         fetch('/api/payments/recent'),
       ]);
       if (netRes.ok) {
@@ -446,6 +461,12 @@ export function useHardwareDevices(params: {
         const bankCfg = (await bankCfgRes.json()) as { ok?: boolean; hasSecret?: boolean };
         if (bankCfg.ok) {
           setBankWebhookHasSecret(Boolean(bankCfg.hasSecret));
+        }
+      }
+      if (payosCfgRes.ok) {
+        const payosData = (await payosCfgRes.json()) as { ok?: boolean; status?: PayOSStatus };
+        if (payosData.ok && payosData.status) {
+          setPayosStatus(payosData.status);
         }
       }
       if (recentPayRes.ok) {
@@ -1945,6 +1966,222 @@ export function useHardwareDevices(params: {
     }
   };
 
+  const ingestBankEventsLocally = useCallback(
+    (events: BankPaymentEvent[]) => {
+      for (const ev of events) {
+        if (!ev || !ev.id || seenBankEventIdsRef.current.has(ev.id)) continue;
+        seenBankEventIdsRef.current.add(ev.id);
+        setRecentBankPayments((prev) =>
+          [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 25)
+        );
+        if (
+          hardwareRef.current.speakerEnabled &&
+          hardwareRef.current.speakerAutoAnnounceBankQr &&
+          ev.amount > 0
+        ) {
+          void announcePaymentReceived({
+            amount: ev.amount,
+            storeName: storeNameRef.current || 'Cửa hàng',
+            paymentMethod: 'transfer',
+            reference: ev.reference || ev.id,
+            force: true,
+          });
+        }
+      }
+    },
+    [announcePaymentReceived]
+  );
+
+  const savePayOSConfig = async (creds: {
+    clientId?: string;
+    apiKey?: string;
+    checksumKey?: string;
+  }): Promise<boolean> => {
+    setHardwareStatusMsg('');
+    try {
+      const res = await fetch('/api/payments/payos-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(creds),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        status?: PayOSStatus;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setHardwareStatusMsg(data.message || 'Không thể lưu cấu hình PayOS.');
+        return false;
+      }
+      if (data.status) setPayosStatus(data.status);
+      setHardwareStatusMsg(data.message || 'Đã lưu khoá PayOS trên máy chủ.');
+      return true;
+    } catch (err) {
+      setHardwareStatusMsg(
+        err instanceof Error ? err.message : 'Không thể lưu cấu hình PayOS.'
+      );
+      return false;
+    }
+  };
+
+  const clearPayOSConfig = async () => {
+    setHardwareStatusMsg('');
+    try {
+      const res = await fetch('/api/payments/payos-config', { method: 'DELETE' });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        status?: PayOSStatus;
+        message?: string;
+      };
+      if (data.status) setPayosStatus(data.status);
+      if (data.message) setHardwareStatusMsg(data.message);
+    } catch {
+      // Ignore delete errors
+    }
+  };
+
+  const confirmPayOSWebhook = async (webhookUrl?: string): Promise<boolean> => {
+    setHardwareStatusMsg('');
+    try {
+      const res = await fetch('/api/payments/payos-confirm-webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webhookUrl }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        status?: PayOSStatus;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setHardwareStatusMsg(data.message || 'Không thể đăng ký Webhook với PayOS.');
+        return false;
+      }
+      if (data.status) setPayosStatus(data.status);
+      setHardwareStatusMsg(data.message || 'Đã đăng ký Webhook PayOS thành công.');
+      return true;
+    } catch (err) {
+      setHardwareStatusMsg(
+        err instanceof Error ? err.message : 'Không thể đăng ký Webhook với PayOS.'
+      );
+      return false;
+    }
+  };
+
+  const testPayOSWebhook = async (opts?: {
+    amount?: number;
+    reference?: string;
+  }): Promise<BankPaymentEvent | null> => {
+    setHardwareStatusMsg('');
+    try {
+      const res = await fetch('/api/payments/payos-test-webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: Math.round(opts?.amount || 50000),
+          reference: opts?.reference,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        status?: PayOSStatus;
+        events?: BankPaymentEvent[];
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setHardwareStatusMsg(data.message || 'Không thể kiểm tra Webhook PayOS.');
+        return null;
+      }
+      if (data.status) setPayosStatus(data.status);
+      if (data.message) setHardwareStatusMsg(data.message);
+      const events = Array.isArray(data.events) ? data.events : [];
+      if (events.length > 0) {
+        ingestBankEventsLocally(events);
+        return events[0];
+      }
+      return null;
+    } catch (err) {
+      setHardwareStatusMsg(
+        err instanceof Error ? err.message : 'Không thể kiểm tra Webhook PayOS.'
+      );
+      return null;
+    }
+  };
+
+  const createPayOSQr = useCallback(
+    async (opts: {
+      amount: number;
+      reference?: string;
+      description?: string;
+      items?: Array<{ name: string; quantity: number; price: number }>;
+    }): Promise<{ ok: true; data: PayOSDynamicQrResult } | { ok: false; message: string }> => {
+      try {
+        const res = await fetch('/api/payments/payos-create-qr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(opts),
+        });
+        const data = (await res.json()) as Partial<PayOSDynamicQrResult> & {
+          ok?: boolean;
+          message?: string;
+        };
+        if (!res.ok || !data.ok || !data.qrCode || !data.orderCode) {
+          return {
+            ok: false,
+            message: data.message || 'Không thể tạo mã QR thanh toán qua PayOS.',
+          };
+        }
+        return {
+          ok: true,
+          data: data as PayOSDynamicQrResult,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Lỗi kết nối máy chủ PayOS.',
+        };
+      }
+    },
+    []
+  );
+
+  const checkPayOSOrderStatus = useCallback(
+    async (orderCode: number): Promise<{
+      ok: boolean;
+      status?: string;
+      paid?: boolean;
+      events?: BankPaymentEvent[];
+      message?: string;
+    }> => {
+      try {
+        const res = await fetch(`/api/payments/payos-status/${encodeURIComponent(String(orderCode))}`);
+        const data = (await res.json()) as {
+          ok?: boolean;
+          status?: string;
+          publishedEvents?: BankPaymentEvent[];
+          message?: string;
+        };
+        if (!res.ok || !data.ok) {
+          return { ok: false, message: data.message };
+        }
+        const events = Array.isArray(data.publishedEvents) ? data.publishedEvents : [];
+        if (events.length > 0) {
+          ingestBankEventsLocally(events);
+        }
+        return {
+          ok: true,
+          status: data.status,
+          paid: data.status === 'PAID',
+          events,
+        };
+      } catch {
+        return { ok: false };
+      }
+    },
+    [ingestBankEventsLocally]
+  );
+
   const replayLastAnnouncement = useCallback(async () => {
     const last = lastAnnouncementRef.current;
     if (!last) return null;
@@ -2033,6 +2270,7 @@ export function useHardwareDevices(params: {
     lastSpeakerNotice,
     recentBankPayments,
     bankWebhookHasSecret,
+    payosStatus,
     refreshDetectedDevices,
     refreshNetworkAndSpeakerStatus,
     scanLanNetwork,
@@ -2066,6 +2304,12 @@ export function useHardwareDevices(params: {
     saveBankWebhookSecret,
     clearBankWebhookSecret,
     simulateBankPayment,
+    savePayOSConfig,
+    clearPayOSConfig,
+    confirmPayOSWebhook,
+    testPayOSWebhook,
+    createPayOSQr,
+    checkPayOSOrderStatus,
     announcePaymentReceived,
     replayLastAnnouncement,
     testSpeaker,

@@ -9,6 +9,7 @@ import {
   PauseCircle,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   ShoppingBag,
   Trash2,
@@ -24,6 +25,7 @@ import {
   EInvoiceConfig,
   Invoice,
   ParkedOrder,
+  PayOSDynamicQrResult,
   PaymentMethod,
   Product,
   StoreSettings,
@@ -95,6 +97,20 @@ interface PosViewProps {
   hideCameraScanner?: boolean;
   hidAutoBurstFlush?: boolean;
   onNotifyPhysicalScanner?: (code: string) => void;
+  payosConfigured?: boolean;
+  usePayosDynamicQr?: boolean;
+  onCreatePayOSQr?: (opts: {
+    amount: number;
+    reference?: string;
+    description?: string;
+    items?: Array<{ name: string; quantity: number; price: number }>;
+  }) => Promise<{ ok: true; data: PayOSDynamicQrResult } | { ok: false; message: string }>;
+  onCheckPayOSStatus?: (orderCode: number) => Promise<{
+    ok: boolean;
+    status?: string;
+    paid?: boolean;
+  }>;
+  onOpenPayOSSetup?: () => void;
 }
 
 export function PosView({
@@ -132,6 +148,11 @@ export function PosView({
   hideCameraScanner = false,
   hidAutoBurstFlush = true,
   onNotifyPhysicalScanner,
+  payosConfigured = false,
+  usePayosDynamicQr = true,
+  onCreatePayOSQr,
+  onCheckPayOSStatus,
+  onOpenPayOSSetup,
 }: PosViewProps) {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -171,6 +192,12 @@ export function PosView({
   const [qrSessionStartIso, setQrSessionStartIso] = useState<string>(() => new Date().toISOString());
   const [simulatingTransfer, setSimulatingTransfer] = useState(false);
   const [selectedBankId, setSelectedBankId] = useState<string>('');
+  const [payosQr, setPayosQr] = useState<PayOSDynamicQrResult | null>(null);
+  const [payosLoading, setPayosLoading] = useState(false);
+  const [payosError, setPayosError] = useState('');
+  const [preferStaticQr, setPreferStaticQr] = useState(false);
+  const [payosRefreshSeq, setPayosRefreshSeq] = useState(0);
+  const [checkingPayos, setCheckingPayos] = useState(false);
   const availableCategories = useMemo(() => mergeProductCategories(products), [products]);
   const storeBankAccounts = useMemo(() => getStoreBankAccounts(settings), [settings]);
   const activeTransferAccount = useMemo(
@@ -274,12 +301,99 @@ export function PosView({
     if (paymentMethod !== 'transfer' || totalAmount <= 0 || recentBankPayments.length === 0) {
       return null;
     }
+    if (payosQr) {
+      const byOrderCode = findMatchingBankPayment(recentBankPayments, {
+        amount: totalAmount,
+        reference: String(payosQr.orderCode),
+        sinceIso: qrSessionStartIso,
+      });
+      if (byOrderCode) return byOrderCode;
+    }
     return findMatchingBankPayment(recentBankPayments, {
       amount: totalAmount,
       reference: draftRef,
       sinceIso: qrSessionStartIso,
     });
-  }, [paymentMethod, totalAmount, recentBankPayments, draftRef, qrSessionStartIso]);
+  }, [paymentMethod, totalAmount, recentBankPayments, draftRef, qrSessionStartIso, payosQr]);
+
+  const cartLinesRef = useRef(cartLines);
+  cartLinesRef.current = cartLines;
+  const onCreatePayOSQrRef = useRef(onCreatePayOSQr);
+  onCreatePayOSQrRef.current = onCreatePayOSQr;
+  const onCheckPayOSStatusRef = useRef(onCheckPayOSStatus);
+  onCheckPayOSStatusRef.current = onCheckPayOSStatus;
+
+  const payosModeEnabled = Boolean(payosConfigured && usePayosDynamicQr && !preferStaticQr);
+
+  useEffect(() => {
+    if (
+      paymentMethod !== 'transfer' ||
+      !payosModeEnabled ||
+      totalAmount < 1000 ||
+      !onCreatePayOSQrRef.current
+    ) {
+      setPayosQr(null);
+      setPayosLoading(false);
+      setPayosError('');
+      return;
+    }
+
+    let cancelled = false;
+    setPayosLoading(true);
+    setPayosError('');
+    setPayosQr(null);
+
+    const timer = window.setTimeout(() => {
+      const creator = onCreatePayOSQrRef.current;
+      if (!creator) return;
+      const items = cartLinesRef.current.slice(0, 15).map((line) => ({
+        name: line.displayName,
+        quantity: line.item.quantity,
+        price: Math.round(line.pricing.unitPrice),
+      }));
+      void creator({
+        amount: totalAmount,
+        reference: draftRef,
+        description: draftRef,
+        items,
+      }).then((res) => {
+        if (cancelled) return;
+        setPayosLoading(false);
+        if (res.ok) {
+          setPayosQr(res.data);
+          setPayosError('');
+        } else {
+          setPayosQr(null);
+          setPayosError(res.message);
+        }
+      });
+    }, 650);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [paymentMethod, payosModeEnabled, totalAmount, draftRef, payosRefreshSeq]);
+
+  useEffect(() => {
+    if (
+      paymentMethod !== 'transfer' ||
+      !payosQr ||
+      matchedBankPayment ||
+      !onCheckPayOSStatusRef.current
+    ) {
+      return;
+    }
+
+    const orderCode = payosQr.orderCode;
+    const interval = window.setInterval(() => {
+      void onCheckPayOSStatusRef.current?.(orderCode);
+    }, 3500);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [paymentMethod, payosQr, matchedBankPayment]);
 
   const parsedCash = Number(cashInput.replace(/[^\d]/g, '')) || 0;
   const effectiveCashPaid = cashInput === '' ? totalAmount : parsedCash;
@@ -362,6 +476,9 @@ export function PosView({
       setBuyerEmail('');
       setNeedVatDetails(false);
       setPaymentMethod('cash');
+      setPayosQr(null);
+      setPayosError('');
+      setPreferStaticQr(false);
       setDraftRef(`TT-${Math.floor(1000 + Math.random() * 9000)}`);
       setQrSessionStartIso(new Date().toISOString());
       onReceiptCreated(invoice, { skipSpeaker: alreadyAnnouncedViaQrWebhook });
@@ -906,6 +1023,8 @@ export function PosView({
                 type="button"
                 onClick={() => {
                   onClearCart();
+                  setPayosQr(null);
+                  setPayosError('');
                   setErrorMsg('');
                 }}
                 className="text-xs font-medium text-slate-500 hover:text-red-600 transition-colors"
@@ -1174,65 +1293,180 @@ export function PosView({
           </div>
 
           {paymentMethod === 'transfer' &&
-            (activeTransferAccount ? (
+            (activeTransferAccount || (payosConfigured && usePayosDynamicQr) ? (
               <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2.5">
-                {storeBankAccounts.length > 1 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {storeBankAccounts.map((acc) => {
-                      const meta = getQrProviderMeta(acc.qrType);
-                      const isActive = activeTransferAccount.id === acc.id;
-                      return (
+                {payosConfigured && usePayosDynamicQr && (
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-teal-800">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      {preferStaticQr
+                        ? 'Đang dùng QR tĩnh cửa hàng'
+                        : 'PayOS VietQR tự động báo loa'}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {!preferStaticQr && totalAmount >= 1000 && (
                         <button
-                          key={acc.id}
                           type="button"
-                          onClick={() => setSelectedBankId(acc.id)}
-                          className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
-                            isActive
-                              ? 'bg-teal-700 text-white border-teal-700'
-                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                          }`}
+                          onClick={() => setPayosRefreshSeq((n) => n + 1)}
+                          disabled={payosLoading}
+                          className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 disabled:opacity-50"
+                          title="Tạo mã QR PayOS mới"
                         >
-                          {meta.shortLabel} · {acc.bankName || acc.accountNumber || acc.merchantId}
+                          <RefreshCw className={`w-3 h-3 ${payosLoading ? 'animate-spin' : ''}`} />
+                          Tạo lại
                         </button>
-                      );
-                    })}
+                      )}
+                      {activeTransferAccount && (
+                        <button
+                          type="button"
+                          onClick={() => setPreferStaticQr((prev) => !prev)}
+                          className="text-teal-800 font-semibold hover:underline"
+                        >
+                          {preferStaticQr ? 'Dùng QR PayOS' : 'Dùng QR tĩnh'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
-                <div className="flex items-center gap-3">
-                  <QrCodeSvg
-                    value={buildQrForBankAccount({
-                      account: activeTransferAccount,
-                      fallbackSettings: settings,
-                      amount: totalAmount > 0 ? totalAmount : undefined,
-                      purpose: `THANH TOAN ${draftRef}`,
-                    })}
-                    size={96}
-                    label={`Mã ${activeQrMeta.shortLabel} chuyển khoản`}
-                  />
-                  <div className="text-xs space-y-0.5 min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-slate-800">
-                        Quét {activeQrMeta.shortLabel} để chuyển khoản
-                      </p>
-                      <span className="text-[10px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded px-1.5 py-0.5">
-                        {activeQrMeta.currencyLabel}
-                      </span>
+                {(!payosModeEnabled || !payosQr) &&
+                  storeBankAccounts.length > 1 &&
+                  activeTransferAccount && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {storeBankAccounts.map((acc) => {
+                        const meta = getQrProviderMeta(acc.qrType);
+                        const isActive = activeTransferAccount.id === acc.id;
+                        return (
+                          <button
+                            key={acc.id}
+                            type="button"
+                            onClick={() => setSelectedBankId(acc.id)}
+                            className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
+                              isActive
+                                ? 'bg-teal-700 text-white border-teal-700'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {meta.shortLabel} · {acc.bankName || acc.accountNumber || acc.merchantId}
+                          </button>
+                        );
+                      })}
                     </div>
-                    <p className="text-slate-600">
-                      {activeTransferAccount.bankName || activeQrMeta.shortLabel} ·{' '}
-                      <span className="font-mono-tabular font-semibold text-slate-900">
-                        {activeTransferAccount.accountNumber || activeTransferAccount.merchantId}
-                      </span>
-                    </p>
-                    <p className="text-slate-500 truncate">{activeTransferAccount.accountOwner}</p>
-                    {totalAmount > 0 && (
+                  )}
+
+                {payosModeEnabled && payosQr ? (
+                  <div className="flex items-center gap-3">
+                    <QrCodeSvg
+                      value={payosQr.qrCode}
+                      size={96}
+                      label="Mã VietQR PayOS chuyển khoản"
+                    />
+                    <div className="text-xs space-y-0.5 min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-slate-800">
+                          Quét VietQR PayOS
+                        </p>
+                        <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
+                          Tự báo loa
+                        </span>
+                      </div>
+                      <p className="text-slate-600">
+                        {activeTransferAccount?.bankName || 'VietQR PayOS'} ·{' '}
+                        <span className="font-mono-tabular font-semibold text-slate-900">
+                          {payosQr.accountNumber}
+                        </span>
+                      </p>
+                      {payosQr.accountName && (
+                        <p className="text-slate-500 truncate">{payosQr.accountName}</p>
+                      )}
+                      <p className="text-[11px] text-slate-500 font-mono-tabular">
+                        Mã PayOS: #{payosQr.orderCode} · {payosQr.description}
+                      </p>
                       <p className="font-mono-tabular font-semibold text-teal-700 pt-0.5">
-                        Số tiền: {formatVND(totalAmount)}
+                        Số tiền: {formatVND(payosQr.amount)}
+                      </p>
+                    </div>
+                  </div>
+                ) : payosModeEnabled && payosLoading && !activeTransferAccount ? (
+                  <div className="py-5 text-center text-xs text-slate-600 flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin text-teal-700" />
+                    <span>Đang tạo mã VietQR PayOS cho đơn {formatVND(totalAmount)}...</span>
+                  </div>
+                ) : payosModeEnabled && payosError && !activeTransferAccount ? (
+                  <div className="bg-amber-50 border border-amber-200 rounded p-2.5 text-xs text-amber-900 space-y-1.5">
+                    <p>{payosError}</p>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setPayosRefreshSeq((n) => n + 1)}
+                        className="font-semibold text-teal-800 hover:underline"
+                      >
+                        Thử tạo lại QR PayOS
+                      </button>
+                      {onOpenPayOSSetup && (
+                        <button
+                          type="button"
+                          onClick={onOpenPayOSSetup}
+                          className="font-semibold text-slate-700 hover:underline"
+                        >
+                          Kiểm tra cài đặt PayOS
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : activeTransferAccount ? (
+                  <div className="space-y-2">
+                    {payosModeEnabled && payosError && (
+                      <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                        PayOS tạm thời chưa tạo được QR ({payosError}) — đang dùng QR tĩnh.
                       </p>
                     )}
+                    {payosModeEnabled && totalAmount > 0 && totalAmount < 1000 && (
+                      <p className="text-[11px] text-slate-500">
+                        PayOS hỗ trợ tạo QR động từ 1.000đ trở lên — đang dùng QR tĩnh.
+                      </p>
+                    )}
+                    <div className="flex items-center gap-3">
+                      <QrCodeSvg
+                        value={buildQrForBankAccount({
+                          account: activeTransferAccount,
+                          fallbackSettings: settings,
+                          amount: totalAmount > 0 ? totalAmount : undefined,
+                          purpose: `THANH TOAN ${draftRef}`,
+                        })}
+                        size={96}
+                        label={`Mã ${activeQrMeta.shortLabel} chuyển khoản`}
+                      />
+                      <div className="text-xs space-y-0.5 min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-semibold text-slate-800">
+                            Quét {activeQrMeta.shortLabel} để chuyển khoản
+                          </p>
+                          <span className="text-[10px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded px-1.5 py-0.5">
+                            {activeQrMeta.currencyLabel}
+                          </span>
+                        </div>
+                        <p className="text-slate-600">
+                          {activeTransferAccount.bankName || activeQrMeta.shortLabel} ·{' '}
+                          <span className="font-mono-tabular font-semibold text-slate-900">
+                            {activeTransferAccount.accountNumber || activeTransferAccount.merchantId}
+                          </span>
+                        </p>
+                        <p className="text-slate-500 truncate">{activeTransferAccount.accountOwner}</p>
+                        {totalAmount > 0 && (
+                          <p className="font-mono-tabular font-semibold text-teal-700 pt-0.5">
+                            Số tiền: {formatVND(totalAmount)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <p className="text-xs text-slate-600 py-2">
+                    Thêm sản phẩm từ 1.000đ trở lên để tạo mã VietQR PayOS.
+                  </p>
+                )}
+
                 {matchedBankPayment && (
                   <div className="bg-emerald-50 border border-emerald-300 rounded-md p-2.5 flex items-center justify-between gap-2">
                     <div className="flex items-start gap-2 min-w-0">
@@ -1257,21 +1491,43 @@ export function PosView({
                 )}
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    disabled={totalAmount <= 0}
-                    onClick={() =>
-                      onPrintTransferQr({
-                        amount: totalAmount,
-                        reference: draftRef,
-                        accountId: activeTransferAccount.id,
-                      })
-                    }
-                    className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    In phiếu QR ({formatVND(totalAmount)})
-                  </button>
+                  {activeTransferAccount && (
+                    <button
+                      type="button"
+                      disabled={totalAmount <= 0}
+                      onClick={() =>
+                        onPrintTransferQr({
+                          amount: totalAmount,
+                          reference: draftRef,
+                          accountId: activeTransferAccount.id,
+                        })
+                      }
+                      className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      In phiếu QR ({formatVND(totalAmount)})
+                    </button>
+                  )}
+                  {payosQr && !matchedBankPayment && onCheckPayOSStatus && (
+                    <button
+                      type="button"
+                      disabled={checkingPayos}
+                      onClick={() => {
+                        setCheckingPayos(true);
+                        void onCheckPayOSStatus(payosQr.orderCode)
+                          .then((res) => {
+                            if (res.ok && !res.paid) {
+                              showScanNotice('Chưa ghi nhận giao dịch mới trên PayOS.', 2200);
+                            }
+                          })
+                          .finally(() => setCheckingPayos(false));
+                      }}
+                      className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50 transition-colors"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingPayos ? 'animate-spin' : ''}`} />
+                      {checkingPayos ? 'Đang kiểm tra...' : 'Kiểm tra tiền về'}
+                    </button>
+                  )}
                   {onAnnounceTransferAmount && (
                     <button
                       type="button"
@@ -1279,7 +1535,7 @@ export function PosView({
                       onClick={() =>
                         onAnnounceTransferAmount({
                           amount: totalAmount,
-                          reference: draftRef,
+                          reference: payosQr ? String(payosQr.orderCode) : draftRef,
                         })
                       }
                       title="Đọc loa thông báo nhận tiền ngay"
@@ -1297,8 +1553,11 @@ export function PosView({
                         setSimulatingTransfer(true);
                         void onSimulateBankPayment({
                           amount: totalAmount,
-                          reference: draftRef,
-                          bankName: activeTransferAccount.bankName || activeQrMeta.shortLabel,
+                          reference: payosQr ? String(payosQr.orderCode) : draftRef,
+                          bankName:
+                            (payosQr ? 'PayOS VietQR' : undefined) ||
+                            activeTransferAccount?.bankName ||
+                            activeQrMeta.shortLabel,
                         }).finally(() => setSimulatingTransfer(false));
                       }}
                       className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50 transition-colors"
@@ -1308,16 +1567,33 @@ export function PosView({
                     </button>
                   )}
                 </div>
-                {onOpenBankSettings && storeBankAccounts.length <= 1 && (
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
-                    <span>Hỗ trợ VietQR, VNPay, ViettelPay, Payoo, ThaiQR</span>
-                    <button
-                      type="button"
-                      onClick={onOpenBankSettings}
-                      className="text-teal-800 font-semibold hover:underline"
-                    >
-                      Thêm TK khác
-                    </button>
+                {(onOpenBankSettings || onOpenPayOSSetup) && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 pt-0.5 flex-wrap">
+                    <span>
+                      {payosConfigured
+                        ? 'Đã liên kết PayOS + VietQR'
+                        : 'Hỗ trợ PayOS, VietQR, VNPay, ViettelPay, Payoo'}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      {onOpenPayOSSetup && (
+                        <button
+                          type="button"
+                          onClick={onOpenPayOSSetup}
+                          className="text-teal-800 font-semibold hover:underline"
+                        >
+                          {payosConfigured ? 'Cài PayOS / Loa' : 'Cài PayOS báo loa'}
+                        </button>
+                      )}
+                      {onOpenBankSettings && storeBankAccounts.length <= 1 && (
+                        <button
+                          type="button"
+                          onClick={onOpenBankSettings}
+                          className="text-teal-800 font-semibold hover:underline"
+                        >
+                          Thêm TK khác
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
                 {onToggleSpeaker && (
@@ -1333,19 +1609,31 @@ export function PosView({
                 )}
               </div>
             ) : (
-              <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs space-y-1.5">
+              <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs space-y-2">
                 <p className="font-medium text-amber-800">
-                  Chưa cấu hình tài khoản ngân hàng / ví QR (VietQR, VNPay, ViettelPay, Payoo, ThaiQR).
+                  Chưa cấu hình PayOS hoặc tài khoản ngân hàng / ví QR (VietQR, VNPay, ViettelPay, Payoo).
                 </p>
-                {onOpenBankSettings ? (
-                  <button
-                    type="button"
-                    onClick={onOpenBankSettings}
-                    className="text-teal-800 font-semibold hover:underline"
-                  >
-                    Đi tới Cài đặt tài khoản ngân hàng &amp; QR
-                  </button>
-                ) : (
+                <div className="flex items-center gap-3 flex-wrap">
+                  {onOpenPayOSSetup && (
+                    <button
+                      type="button"
+                      onClick={onOpenPayOSSetup}
+                      className="text-teal-800 font-semibold hover:underline"
+                    >
+                      Cài đặt PayOS nhận thông báo tiền về
+                    </button>
+                  )}
+                  {onOpenBankSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenBankSettings}
+                      className="text-teal-800 font-semibold hover:underline"
+                    >
+                      Cài đặt tài khoản ngân hàng &amp; QR
+                    </button>
+                  )}
+                </div>
+                {!onOpenBankSettings && !onOpenPayOSSetup && (
                   <p className="text-amber-700">
                     Vui lòng nhờ Chủ cửa hàng cài đặt tài khoản ngân hàng trong phần Báo cáo &amp; Cài đặt.
                   </p>

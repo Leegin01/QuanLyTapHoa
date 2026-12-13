@@ -48,6 +48,18 @@ import {
   sendRawToLanPrinter,
   testLanPrinterConnection,
 } from './server/hardware.ts';
+import {
+  checkPayOSPaymentStatus,
+  clearPayOSCredentials,
+  confirmPayOSWebhook,
+  createPayOSPaymentQr,
+  getPayOSStatus,
+  hasPayOSChecksumKey,
+  initPayOSStore,
+  savePayOSCredentials,
+  simulateSignedPayOSWebhook,
+  verifyAndProcessPayOSWebhook,
+} from './server/payos.ts';
 import { createProjectSourceZip } from './server/sourceZip.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -175,6 +187,7 @@ export async function startServer(options: StartServerOptions = {}) {
   initEInvoiceEnvStore(dataDir);
   initHardwareSecretStore(dataDir);
   initBankWebhookStore(dataDir);
+  initPayOSStore(dataDir);
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -619,7 +632,38 @@ export async function startServer(options: StartServerOptions = {}) {
     });
   });
 
-  app.post('/api/payments/bank-webhook', (req, res) => {
+  app.post('/api/payments/bank-webhook', async (req, res) => {
+    const rawBody = req.body as Record<string, unknown> | undefined;
+    const looksLikePayos =
+      rawBody &&
+      typeof rawBody === 'object' &&
+      !Array.isArray(rawBody) &&
+      rawBody.data &&
+      typeof rawBody.data === 'object' &&
+      !Array.isArray(rawBody.data) &&
+      typeof rawBody.signature === 'string';
+
+    if (looksLikePayos && hasPayOSChecksumKey()) {
+      try {
+        const result = await verifyAndProcessPayOSWebhook(rawBody);
+        res.json({
+          ok: true,
+          error: 0,
+          message: 'Ok',
+          testPing: result.isTestPing,
+          received: result.accepted.length,
+          events: result.accepted,
+        });
+      } catch (err) {
+        res.status(401).json({
+          ok: false,
+          error: -1,
+          message: err instanceof Error ? err.message : 'Chữ ký PayOS Webhook không hợp lệ.',
+        });
+      }
+      return;
+    }
+
     if (!verifyWebhookAuth(req, req.body)) {
       res.status(401).json({
         ok: false,
@@ -643,6 +687,178 @@ export async function startServer(options: StartServerOptions = {}) {
       received: accepted.length,
       events: accepted,
     });
+  });
+
+  app.get('/api/payments/payos-config', (_req, res) => {
+    res.json({
+      ok: true,
+      status: getPayOSStatus(),
+    });
+  });
+
+  app.post('/api/payments/payos-config', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const status = savePayOSCredentials({
+        clientId: body.clientId,
+        apiKey: body.apiKey,
+        checksumKey: body.checksumKey,
+      });
+      res.json({
+        ok: true,
+        status,
+        message: status.configured
+          ? 'Đã lưu đủ 3 khoá PayOS (Client ID, API Key, Checksum Key) trên máy chủ.'
+          : 'Đã lưu thông tin PayOS. Vui lòng bổ sung đủ cả 3 khoá để kích hoạt đầy đủ.',
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể lưu cấu hình PayOS.',
+      });
+    }
+  });
+
+  app.delete('/api/payments/payos-config', (_req, res) => {
+    const status = clearPayOSCredentials();
+    res.json({
+      ok: true,
+      status,
+      message: 'Đã xoá khoá PayOS đã lưu trên máy chủ.',
+    });
+  });
+
+  app.post('/api/payments/payos-confirm-webhook', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const protoHeader = req.headers['x-forwarded-proto'];
+      const proto =
+        typeof protoHeader === 'string' && protoHeader.trim()
+          ? protoHeader.split(',')[0].trim()
+          : req.protocol || 'https';
+      const host = req.get('host') || 'localhost:3000';
+      const defaultWebhookUrl = `${proto}://${host}/api/payments/payos-webhook`;
+      const targetUrl =
+        typeof body.webhookUrl === 'string' && body.webhookUrl.trim()
+          ? body.webhookUrl.trim()
+          : defaultWebhookUrl;
+
+      const result = await confirmPayOSWebhook(targetUrl);
+      res.json({
+        ...result,
+        message: `Đã đăng ký & xác thực Webhook PayOS thành công (${result.accountInfo.shortName || result.accountInfo.name} · ${result.accountInfo.accountNumber}).`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Không thể đăng ký Webhook URL với PayOS.',
+      });
+    }
+  });
+
+  app.post('/api/payments/payos-webhook', async (req, res) => {
+    try {
+      const result = await verifyAndProcessPayOSWebhook(req.body);
+      res.json({
+        ok: true,
+        error: 0,
+        message: 'Ok',
+        success: true,
+        testPing: result.isTestPing,
+        received: result.accepted.length,
+        events: result.accepted,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Xác thực PayOS Webhook thất bại.';
+      const statusCode = message.includes('PAYOS_CHECKSUM_KEY') ? 400 : 401;
+      res.status(statusCode).json({
+        ok: false,
+        error: -1,
+        success: false,
+        message,
+      });
+    }
+  });
+
+  app.post('/api/payments/payos-test-webhook', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const amount = Math.round(Number(body.amount) || 50000);
+      const reference =
+        typeof body.reference === 'string' ? body.reference : undefined;
+      const result = await simulateSignedPayOSWebhook({ amount, reference });
+      res.json({
+        ok: true,
+        status: getPayOSStatus(),
+        received: result.accepted.length,
+        events: result.accepted,
+        message: `Đã xác thực chữ ký HMAC-SHA256 PayOS và phát loa nhận ${amount.toLocaleString('vi-VN')} đ.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error ? err.message : 'Không thể kiểm tra Webhook PayOS.',
+      });
+    }
+  });
+
+  app.post('/api/payments/payos-create-qr', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const protoHeader = req.headers['x-forwarded-proto'];
+      const proto =
+        typeof protoHeader === 'string' && protoHeader.trim()
+          ? protoHeader.split(',')[0].trim()
+          : req.protocol || 'http';
+      const host = req.get('host') || 'localhost:3000';
+      const originUrl = `${proto}://${host}`;
+
+      const result = await createPayOSPaymentQr({
+        amount: Number(body.amount),
+        reference: typeof body.reference === 'string' ? body.reference : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        originUrl,
+        items: Array.isArray(body.items)
+          ? (body.items as Array<{ name: string; quantity: number; price: number }>)
+          : undefined,
+      });
+      res.json({
+        ok: true,
+        ...result,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Không thể tạo mã QR thanh toán qua PayOS.',
+      });
+    }
+  });
+
+  app.get('/api/payments/payos-status/:orderCode', async (req, res) => {
+    try {
+      const orderCode = Number(req.params.orderCode);
+      const result = await checkPayOSPaymentStatus(orderCode);
+      res.json({
+        ok: true,
+        ...result,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Không thể kiểm tra trạng thái đơn PayOS.',
+      });
+    }
   });
 
   app.post('/api/payments/simulate', (req, res) => {

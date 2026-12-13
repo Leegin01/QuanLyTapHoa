@@ -49,6 +49,40 @@ export interface BankPaymentEvent {
   simulated?: boolean;
 }
 
+export interface PayOSAccountInfo {
+  accountNumber: string;
+  accountName: string;
+  name: string;
+  shortName: string;
+}
+
+export interface PayOSStatus {
+  configured: boolean;
+  hasClientId: boolean;
+  hasApiKey: boolean;
+  hasChecksumKey: boolean;
+  clientIdPreview: string;
+  source: 'env' | 'saved' | 'mixed' | 'none';
+  webhookUrl: string;
+  webhookConfirmedAt: string | null;
+  lastWebhookAt: string | null;
+  lastPingAt: string | null;
+  accountInfo: PayOSAccountInfo | null;
+}
+
+export interface PayOSDynamicQrResult {
+  orderCode: number;
+  amount: number;
+  description: string;
+  qrCode: string;
+  checkoutUrl: string;
+  paymentLinkId: string;
+  bin: string;
+  accountNumber: string;
+  accountName: string;
+  status: string;
+}
+
 export interface Product {
   id: string;
   sku: string;

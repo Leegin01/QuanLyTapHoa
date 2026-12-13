@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
+  Copy,
   Download,
   Globe,
+  KeyRound,
   Play,
   Printer,
   RefreshCw,
@@ -23,7 +25,7 @@ import {
   NetworkInterfaceInfo,
   NoPrinterFallbackMode,
 } from '../hooks/useHardwareDevices';
-import { BankPaymentEvent, StoreSettings } from '../types/store';
+import { BankPaymentEvent, PayOSStatus, StoreSettings } from '../types/store';
 import {
   EscPosEncoding,
   LabelPaperSize,
@@ -46,10 +48,11 @@ import {
 } from '../utils/paymentSpeaker';
 import { QrCodeSvg } from './QrCodeSvg';
 
-type HardwareTab = 'receipt' | 'label' | 'scanner' | 'speaker' | 'network';
+export type HardwareTab = 'receipt' | 'label' | 'scanner' | 'speaker' | 'network';
 
 interface HardwareModalProps {
   isOpen: boolean;
+  initialTab?: HardwareTab;
   onClose: () => void;
   hardware: HardwareSettings;
   printerLabel: string;
@@ -104,6 +107,18 @@ interface HardwareModalProps {
     reference?: string;
     bankName?: string;
   }) => Promise<BankPaymentEvent | null>;
+  payosStatus: PayOSStatus | null;
+  onSavePayOSConfig: (creds: {
+    clientId?: string;
+    apiKey?: string;
+    checksumKey?: string;
+  }) => Promise<boolean>;
+  onClearPayOSConfig: () => void;
+  onConfirmPayOSWebhook: (webhookUrl?: string) => Promise<boolean>;
+  onTestPayOSWebhook: (opts?: {
+    amount?: number;
+    reference?: string;
+  }) => Promise<BankPaymentEvent | null>;
 }
 
 export function HardwareModal({
@@ -155,14 +170,47 @@ export function HardwareModal({
   onSaveBankWebhookSecret,
   onClearBankWebhookSecret,
   onSimulateBankPayment,
+  initialTab,
+  payosStatus,
+  onSavePayOSConfig,
+  onClearPayOSConfig,
+  onConfirmPayOSWebhook,
+  onTestPayOSWebhook,
 }: HardwareModalProps) {
-  const [activeTab, setActiveTab] = useState<HardwareTab>('receipt');
+  const [activeTab, setActiveTab] = useState<HardwareTab>(initialTab ?? 'receipt');
   const [subnetInput, setSubnetInput] = useState<string>('');
   const [tokenInput, setTokenInput] = useState<string>('');
   const [savingToken, setSavingToken] = useState<boolean>(false);
   const [bankSecretInput, setBankSecretInput] = useState<string>('');
   const [savingBankSecret, setSavingBankSecret] = useState<boolean>(false);
   const [simulatingBank, setSimulatingBank] = useState<boolean>(false);
+
+  const [payosClientIdInput, setPayosClientIdInput] = useState<string>('');
+  const [payosApiKeyInput, setPayosApiKeyInput] = useState<string>('');
+  const [payosChecksumInput, setPayosChecksumInput] = useState<string>('');
+  const [savingPayos, setSavingPayos] = useState<boolean>(false);
+  const [confirmingPayos, setConfirmingPayos] = useState<boolean>(false);
+  const [testingPayos, setTestingPayos] = useState<boolean>(false);
+  const [payosWebhookUrlInput, setPayosWebhookUrlInput] = useState<string>(() =>
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/payments/payos-webhook`
+      : ''
+  );
+  const [copiedPayosUrl, setCopiedPayosUrl] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (payosStatus?.webhookUrl) {
+      setPayosWebhookUrlInput(payosStatus.webhookUrl);
+    } else if (typeof window !== 'undefined' && !payosWebhookUrlInput) {
+      setPayosWebhookUrlInput(`${window.location.origin}/api/payments/payos-webhook`);
+    }
+  }, [payosStatus?.webhookUrl, payosWebhookUrlInput]);
 
   if (!isOpen) return null;
 
@@ -227,6 +275,68 @@ export function HardwareModal({
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/payments/bank-webhook`
       : '/api/payments/bank-webhook';
+
+  const defaultPayosWebhookUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/payments/payos-webhook`
+      : '/api/payments/payos-webhook';
+
+  const handleSavePayos = async () => {
+    if (
+      !payosClientIdInput.trim() &&
+      !payosApiKeyInput.trim() &&
+      !payosChecksumInput.trim()
+    ) {
+      return;
+    }
+    setSavingPayos(true);
+    try {
+      const ok = await onSavePayOSConfig({
+        clientId: payosClientIdInput.trim() || undefined,
+        apiKey: payosApiKeyInput.trim() || undefined,
+        checksumKey: payosChecksumInput.trim() || undefined,
+      });
+      if (ok) {
+        setPayosClientIdInput('');
+        setPayosApiKeyInput('');
+        setPayosChecksumInput('');
+      }
+    } finally {
+      setSavingPayos(false);
+    }
+  };
+
+  const handleConfirmPayosWebhook = async () => {
+    setConfirmingPayos(true);
+    try {
+      await onConfirmPayOSWebhook(payosWebhookUrlInput.trim() || defaultPayosWebhookUrl);
+    } finally {
+      setConfirmingPayos(false);
+    }
+  };
+
+  const handleTestPayos = async () => {
+    setTestingPayos(true);
+    try {
+      await onTestPayOSWebhook({
+        amount: 50000,
+        reference: 'PAYOS-TEST',
+      });
+    } finally {
+      setTestingPayos(false);
+    }
+  };
+
+  const handleCopyPayosWebhookUrl = async () => {
+    const target = payosWebhookUrlInput.trim() || defaultPayosWebhookUrl;
+    try {
+      await navigator.clipboard.writeText(target);
+      setCopiedPayosUrl(true);
+      window.setTimeout(() => setCopiedPayosUrl(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
 
   return (
     <div
@@ -1104,15 +1214,208 @@ export function HardwareModal({
                 </p>
               </div>
 
-              {/* Bank Transfer Webhook Listener */}
+              {/* PayOS Direct Integration Setup */}
+              <div className="p-4 bg-teal-50/50 border border-teal-200 rounded-md space-y-3">
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-teal-700" />
+                      <p className="text-xs font-semibold text-slate-900">
+                        Cài đặt PayOS — Nhận thông báo tiền về tài khoản &amp; Tự đọc loa
+                      </p>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Lấy 3 khoá từ <strong className="text-slate-800">my.payos.vn &rarr; Kênh thanh toán &rarr; Kết nối API</strong> để tự động tạo QR PayOS, xác thực chữ ký HMAC-SHA256 và đọc loa ngay khi tiền về.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                      payosStatus?.configured
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {payosStatus?.configured ? 'Đã kết nối PayOS' : 'Chưa đủ 3 khoá PayOS'}
+                  </span>
+                </div>
+
+                {payosStatus?.accountInfo?.accountNumber && (
+                  <div className="bg-white border border-emerald-200 rounded px-3 py-2 text-xs text-emerald-900 flex items-center justify-between gap-2 flex-wrap">
+                    <span>
+                      Tài khoản nhận PayOS:{' '}
+                      <strong>
+                        {payosStatus.accountInfo.shortName || payosStatus.accountInfo.name}
+                      </strong>{' '}
+                      · <span className="font-mono-tabular">{payosStatus.accountInfo.accountNumber}</span>{' '}
+                      ({payosStatus.accountInfo.accountName})
+                    </span>
+                    {payosStatus.webhookConfirmedAt && (
+                      <span className="text-[11px] text-emerald-700">
+                        Đã xác nhận Webhook
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Client ID {payosStatus?.hasClientId ? `(${payosStatus.clientIdPreview})` : ''}
+                    </label>
+                    <input
+                      type="text"
+                      value={payosClientIdInput}
+                      onChange={(e) => setPayosClientIdInput(e.target.value)}
+                      placeholder={
+                        payosStatus?.hasClientId
+                          ? 'Đã lưu Client ID (nhập mới để đổi)'
+                          : 'Nhập x-client-id'
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      API Key {payosStatus?.hasApiKey ? '(Đã lưu)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={payosApiKeyInput}
+                      onChange={(e) => setPayosApiKeyInput(e.target.value)}
+                      placeholder={
+                        payosStatus?.hasApiKey ? 'Đã lưu API Key' : 'Nhập x-api-key'
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Checksum Key {payosStatus?.hasChecksumKey ? '(Đã lưu)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={payosChecksumInput}
+                      onChange={(e) => setPayosChecksumInput(e.target.value)}
+                      placeholder={
+                        payosStatus?.hasChecksumKey
+                          ? 'Đã lưu Checksum Key'
+                          : 'Nhập Checksum Key'
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      savingPayos ||
+                      (!payosClientIdInput.trim() &&
+                        !payosApiKeyInput.trim() &&
+                        !payosChecksumInput.trim())
+                    }
+                    onClick={() => void handleSavePayos()}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-45"
+                  >
+                    {savingPayos ? 'Đang lưu...' : 'Lưu khoá PayOS'}
+                  </button>
+
+                  {payosStatus?.configured && (
+                    <button
+                      type="button"
+                      disabled={testingPayos}
+                      onClick={() => void handleTestPayos()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      {testingPayos ? 'Đang kiểm tra...' : 'Kiểm tra PayOS → Đọc loa thử'}
+                    </button>
+                  )}
+
+                  {(payosStatus?.hasClientId ||
+                    payosStatus?.hasApiKey ||
+                    payosStatus?.hasChecksumKey) &&
+                    payosStatus?.source !== 'env' && (
+                      <button
+                        type="button"
+                        onClick={onClearPayOSConfig}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 ml-auto"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Xoá khoá PayOS
+                      </button>
+                    )}
+                </div>
+
+                <div className="pt-2 border-t border-teal-200/80 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-[11px] font-medium text-slate-700">
+                      PayOS Webhook URL (dán vào mục Webhook trên my.payos.vn hoặc bấm Đăng ký tự động)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPayosWebhookUrl()}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 hover:underline"
+                    >
+                      <Copy className="w-3 h-3" />
+                      {copiedPayosUrl ? 'Đã sao chép!' : 'Sao chép URL'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="url"
+                      value={payosWebhookUrlInput}
+                      onChange={(e) => setPayosWebhookUrlInput(e.target.value)}
+                      placeholder={defaultPayosWebhookUrl}
+                      className="flex-1 min-w-[220px] px-2.5 py-1.5 text-[11px] font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={confirmingPayos || !payosStatus?.configured}
+                      onClick={() => void handleConfirmPayosWebhook()}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-45 whitespace-nowrap"
+                    >
+                      {confirmingPayos ? 'Đang xác thực...' : 'Đăng ký Webhook với PayOS'}
+                    </button>
+                  </div>
+                  {(payosStatus?.lastPingAt || payosStatus?.lastWebhookAt) && (
+                    <p className="text-[11px] text-slate-600">
+                      {payosStatus.lastPingAt
+                        ? `PayOS ping xác thực gần nhất: ${formatDateTime(payosStatus.lastPingAt)}`
+                        : ''}
+                      {payosStatus.lastPingAt && payosStatus.lastWebhookAt ? ' · ' : ''}
+                      {payosStatus.lastWebhookAt
+                        ? `Giao dịch PayOS gần nhất: ${formatDateTime(payosStatus.lastWebhookAt)}`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+
+                <label className="flex items-center justify-between gap-2 pt-2 border-t border-teal-200/80 text-xs font-medium text-slate-800 cursor-pointer">
+                  <span>
+                    Tự động tạo mã QR PayOS khi chọn Chuyển khoản (tự bắt tiền về &amp; đọc loa kể cả trên localhost)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hardware.usePayosDynamicQr}
+                    onChange={(e) =>
+                      onUpdateHardware({ usePayosDynamicQr: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0"
+                  />
+                </label>
+              </div>
+
+              {/* Bank Transfer Webhook Listener (SePay / Casso / SMS Forwarder) */}
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <p className="text-xs font-semibold text-slate-800">
-                      Nhận thông báo biến động số dư tự động qua QR Ngân hàng (Webhook)
+                      Webhook ngân hàng khác (SePay, Casso, MacroDroid / Tasker SMS)
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Tương thích SePay, Casso, PayOS, app đọc SMS ngân hàng (MacroDroid / Tasker)
+                      Dùng nếu bạn nhận biến động số dư từ SePay, Casso hoặc app đọc thông báo SMS điện thoại
                     </p>
                   </div>
                   <button

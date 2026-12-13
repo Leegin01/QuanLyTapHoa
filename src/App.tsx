@@ -25,7 +25,7 @@ import { CashbookView } from './components/CashbookView';
 import { CreditLedgerView } from './components/CreditLedgerView';
 import { EInvoiceView } from './components/EInvoiceView';
 import { GuideView } from './components/GuideView';
-import { HardwareModal } from './components/HardwareModal';
+import { HardwareModal, type HardwareTab } from './components/HardwareModal';
 import { InventoryView } from './components/InventoryView';
 import { InvoicesView } from './components/InvoicesView';
 import { OperatorSwitchModal } from './components/OperatorSwitchModal';
@@ -85,6 +85,7 @@ export function App() {
     accountId?: string;
   } | null>(null);
   const [hardwareModalOpen, setHardwareModalOpen] = useState(false);
+  const [hardwareModalTab, setHardwareModalTab] = useState<HardwareTab>('receipt');
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [operatorModalOpen, setOperatorModalOpen] = useState(false);
@@ -245,6 +246,11 @@ export function App() {
   const selectedReceipt: Invoice | null = selectedReceiptId
     ? store.invoices.find((i) => i.id === selectedReceiptId) ?? null
     : null;
+
+  const openHardwareModal = (tab: HardwareTab = 'receipt') => {
+    setHardwareModalTab(tab);
+    setHardwareModalOpen(true);
+  };
 
   const handleSelectView = (view: ActiveView) => {
     const targetNav = NAV_ITEMS.find((n) => n.id === view);
@@ -581,7 +587,7 @@ export function App() {
             {activeView === 'pos' ? (
               <button
                 type="button"
-                onClick={() => setHardwareModalOpen(true)}
+                onClick={() => openHardwareModal('receipt')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
                 <Printer className="w-3.5 h-3.5 text-teal-700" />
@@ -664,7 +670,7 @@ export function App() {
               onCompleteSale={store.completeSale}
               onReceiptCreated={handleReceiptCreated}
               onOpenCameraScanner={() => setCameraModalOpen(true)}
-              onOpenHardwareModal={() => setHardwareModalOpen(true)}
+              onOpenHardwareModal={() => openHardwareModal('receipt')}
               onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
               onOpenBankSettings={
                 store.hasPermission('reports') ? () => handleSelectView('reports') : undefined
@@ -715,6 +721,11 @@ export function App() {
               hideCameraScanner={devices.shouldHideCameraScanner}
               hidAutoBurstFlush={devices.hardware.hidAutoBurstFlush}
               onNotifyPhysicalScanner={(code) => devices.notifyHidScannerActivity(code)}
+              payosConfigured={Boolean(devices.payosStatus?.configured)}
+              usePayosDynamicQr={devices.hardware.usePayosDynamicQr}
+              onCreatePayOSQr={devices.createPayOSQr}
+              onCheckPayOSStatus={devices.checkPayOSOrderStatus}
+              onOpenPayOSSetup={() => openHardwareModal('speaker')}
             />
           )}
 
@@ -863,7 +874,7 @@ export function App() {
               onExportBackup={store.exportBackupJson}
               onImportBackup={handleImportBackup}
               onOpenResetModal={() => setResetModalOpen(true)}
-              onOpenHardwareModal={() => setHardwareModalOpen(true)}
+              onOpenHardwareModal={() => openHardwareModal('receipt')}
               printerLabel={devices.printerLabel}
               printerConnected={devices.printerConnected}
               onOpenWindowsUpdateModal={(tab = 'windows') => {
@@ -884,7 +895,7 @@ export function App() {
           {activeView === 'guide' && (
             <GuideView
               onNavigate={handleSelectView}
-              onOpenHardwareModal={() => setHardwareModalOpen(true)}
+              onOpenHardwareModal={() => openHardwareModal('receipt')}
               onOpenCameraScanner={
                 devices.shouldHideCameraScanner ? undefined : () => setCameraModalOpen(true)
               }
@@ -944,6 +955,7 @@ export function App() {
 
       <HardwareModal
         isOpen={hardwareModalOpen}
+        initialTab={hardwareModalTab}
         onClose={() => setHardwareModalOpen(false)}
         hardware={devices.hardware}
         printerLabel={devices.printerLabel}
@@ -964,6 +976,7 @@ export function App() {
         lastSpeakerNotice={devices.lastSpeakerNotice}
         recentBankPayments={devices.recentBankPayments}
         bankWebhookHasSecret={devices.bankWebhookHasSecret}
+        payosStatus={devices.payosStatus}
         settings={store.settings}
         onUpdateHardware={devices.updateHardware}
         onScanDevices={() => void devices.refreshDetectedDevices({ autoReconnect: true, announce: true })}
@@ -994,6 +1007,10 @@ export function App() {
         onSaveBankWebhookSecret={(secret) => devices.saveBankWebhookSecret(secret)}
         onClearBankWebhookSecret={() => void devices.clearBankWebhookSecret()}
         onSimulateBankPayment={devices.simulateBankPayment}
+        onSavePayOSConfig={devices.savePayOSConfig}
+        onClearPayOSConfig={() => void devices.clearPayOSConfig()}
+        onConfirmPayOSWebhook={devices.confirmPayOSWebhook}
+        onTestPayOSWebhook={devices.testPayOSWebhook}
       />
 
       <OperatorSwitchModal
