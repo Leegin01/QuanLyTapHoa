@@ -40,7 +40,7 @@ import { playScanBeepSound, useHardwareDevices } from './hooks/useHardwareDevice
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { useStoreState } from './hooks/useStoreState';
 import { ActiveView, Invoice, StaffPermission } from './types/store';
-import { findProductByScannedCode } from './utils/barcode';
+import { findProductMatchByScannedCode } from './utils/barcode';
 import { formatTimeOnly, formatVND } from './utils/format';
 
 const NAV_ITEMS: Array<{
@@ -88,6 +88,10 @@ export function App() {
   const [windowsModalOpen, setWindowsModalOpen] = useState(false);
   const [windowsModalTab, setWindowsModalTab] = useState<'windows' | 'github'>('windows');
   const [resetEpoch, setResetEpoch] = useState(0);
+  const [inventoryScanEvent, setInventoryScanEvent] = useState<{
+    code: string;
+    seq: number;
+  } | null>(null);
   const [externalScanNotice, setExternalScanNotice] = useState('');
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -144,12 +148,18 @@ export function App() {
         return;
       }
 
-      const product = findProductByScannedCode(store.products, code);
-      if (!product) {
+      if (activeView === 'inventory' && store.hasPermission('inventory')) {
+        setInventoryScanEvent({ code, seq: Date.now() + Math.random() });
+        return;
+      }
+
+      const match = findProductMatchByScannedCode(store.products, code);
+      if (!match) {
         showNotice(`Không tìm thấy sản phẩm có mã: ${code}`, 2800);
         return;
       }
 
+      const { product, unitMode } = match;
       if (!store.hasPermission('pos')) {
         showNotice(
           `Đã quét mã "${product.name}" · Tồn kho: ${product.stock} ${product.unit}`,
@@ -158,18 +168,43 @@ export function App() {
         return;
       }
 
-      if (product.stock <= 0) {
-        showNotice(`Sản phẩm "${product.name}" đã hết hàng.`, 2800);
+      const packSize =
+        product.packUnit && product.packSize && product.packSize > 1 ? product.packSize : 1;
+      const requiredBase = unitMode === 'pack' ? packSize : 1;
+      const usedBaseInCart = store.cart
+        .filter((c) => c.productId === product.id)
+        .reduce(
+          (s, c) => s + c.quantity * ((c.unitMode ?? 'unit') === 'pack' ? packSize : 1),
+          0
+        );
+      const remainingStock = Math.max(0, product.stock - usedBaseInCart);
+
+      if (product.stock <= 0 || remainingStock < requiredBase) {
+        showNotice(
+          product.stock <= 0
+            ? `Sản phẩm "${product.name}" đã hết hàng.`
+            : `"${product.name}" chỉ còn ${remainingStock} ${product.unit} khả dụng (không đủ 1 ${
+                unitMode === 'pack' ? product.packUnit : product.unit
+              }).`,
+          2800
+        );
         return;
       }
 
-      store.addToCart(product.id, 'unit');
+      store.addToCart(product.id, unitMode);
+      const addedUnitLabel = unitMode === 'pack' && product.packUnit ? product.packUnit : product.unit;
+      const addedPrice =
+        unitMode === 'pack'
+          ? product.packPrice && product.packPrice > 0
+            ? product.packPrice
+            : product.sellPrice * packSize
+          : product.sellPrice;
       if (activeView !== 'pos') {
         setActiveView('pos');
       }
       showNotice(
-        `Đã quét & cộng tiền: ${product.name} (+${formatVND(product.sellPrice)})`,
-        2200
+        `Đã quét 1 ${addedUnitLabel}: ${product.name} (+${formatVND(addedPrice)})`,
+        2400
       );
     },
     [store, activeView, showNotice]
@@ -232,6 +267,14 @@ export function App() {
         } else {
           showNotice(`HĐĐT (${invoice.id}): ${res.message}`, 4200);
         }
+      });
+    }
+    if (invoice.paymentMethod !== 'credit') {
+      void devices.announcePaymentReceived({
+        amount: invoice.totalAmount,
+        storeName: store.settings.storeName,
+        paymentMethod: invoice.paymentMethod,
+        reference: invoice.id,
       });
     }
     const shouldAutoPrint =
@@ -614,13 +657,31 @@ export function App() {
               onOpenInventory={
                 store.hasPermission('inventory') ? () => handleSelectView('inventory') : undefined
               }
+              speakerEnabled={devices.hardware.speakerEnabled}
+              onToggleSpeaker={(enabled) => devices.updateHardware({ speakerEnabled: enabled })}
+              onAnnounceTransferAmount={({ amount, reference }) => {
+                void devices
+                  .announcePaymentReceived({
+                    amount,
+                    storeName: store.settings.storeName,
+                    paymentMethod: 'transfer',
+                    reference,
+                    force: true,
+                  })
+                  .then((res) => {
+                    if (res.spoken) {
+                      showNotice(`Loa: "${res.message}"`, 2800);
+                    }
+                  });
+              }}
               modalOpen={Boolean(
                 selectedReceipt ||
                   transferQrSlip ||
                   hardwareModalOpen ||
                   cameraModalOpen ||
                   resetModalOpen ||
-                  operatorModalOpen
+                  operatorModalOpen ||
+                  windowsModalOpen
               )}
             />
           )}
@@ -651,6 +712,8 @@ export function App() {
                   codeType,
                 })
               }
+              scannedBarcode={inventoryScanEvent}
+              onOpenCameraScanner={() => setCameraModalOpen(true)}
             />
           )}
 
@@ -686,6 +749,14 @@ export function App() {
               onAddManualDebtCharge={store.addManualDebtCharge}
               onRecordDebtPayment={store.recordDebtPayment}
               onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
+              onPaymentCollected={({ amount, paymentMethod, customerName }) => {
+                void devices.announcePaymentReceived({
+                  amount,
+                  storeName: store.settings.storeName,
+                  paymentMethod,
+                  reference: `THU NO ${customerName}`,
+                });
+              }}
             />
           )}
 
@@ -814,17 +885,32 @@ export function App() {
         hardware={devices.hardware}
         printerLabel={devices.printerLabel}
         printerConnected={devices.printerConnected}
+        labelPrinterLabel={devices.labelPrinterLabel}
+        labelPrinterConnected={devices.labelPrinterConnected}
         serialScannerConnected={devices.serialScannerConnected}
         lastScannedCode={devices.lastScannedCode}
         statusMsg={devices.hardwareStatusMsg}
         detected={devices.detected}
+        networkInfo={devices.networkInfo}
+        lanPrinters={devices.lanPrinters}
+        lanScanning={devices.lanScanning}
+        speakerHasToken={devices.speakerHasToken}
+        lastSpeakerNotice={devices.lastSpeakerNotice}
         settings={store.settings}
         onUpdateHardware={devices.updateHardware}
         onScanDevices={() => void devices.refreshDetectedDevices({ autoReconnect: true, announce: true })}
+        onScanLanNetwork={(subnetPrefix, port) => void devices.scanLanNetwork(subnetPrefix, port)}
+        onTestLanPrinter={(host, port) => devices.testLanPrinter(host, port)}
+        onActivateLanReceiptPrinter={(host, port) => devices.activateLanReceiptPrinter(host, port)}
+        onActivateLanLabelPrinter={(host, port) => devices.activateLanLabelPrinter(host, port)}
         onConnectSerialPrinter={() => void devices.connectSerialPrinter()}
         onConnectUsbPrinter={() => void devices.connectUsbPrinter()}
         onDisconnectPrinter={() => void devices.disconnectPrinter()}
+        onConnectLabelUsbPrinter={() => void devices.connectLabelUsbPrinter()}
+        onConnectLabelSerialPrinter={() => void devices.connectLabelSerialPrinter()}
+        onDisconnectLabelPrinter={() => void devices.disconnectLabelPrinter()}
         onPrintTest={() => void devices.printTestPage(store.settings)}
+        onPrintLabelTest={() => void devices.printLabelTestPage(store.settings)}
         onSaveTestPdf={() => void devices.saveTestPdfDirect(store.settings)}
         onConnectSerialScanner={() => void devices.connectSerialScanner()}
         onDisconnectSerialScanner={() => void devices.disconnectSerialScanner()}
@@ -832,6 +918,9 @@ export function App() {
           setHardwareModalOpen(false);
           setCameraModalOpen(true);
         }}
+        onSaveSpeakerToken={(token) => devices.saveSpeakerToken(token)}
+        onClearSpeakerToken={() => void devices.clearSpeakerToken()}
+        onTestSpeaker={() => void devices.testSpeaker(store.settings)}
       />
 
       <OperatorSwitchModal

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Barcode,
   Camera,
@@ -12,6 +12,7 @@ import {
   ShoppingBag,
   Trash2,
   UserPlus,
+  Volume2,
   X,
 } from 'lucide-react';
 import { resolveCartLinePricing } from '../hooks/useStoreState';
@@ -28,7 +29,7 @@ import {
   StoreSettings,
 } from '../types/store';
 import { formatVND, getExpiryStatus, getStockStatus } from '../utils/format';
-import { findProductByScannedCode } from '../utils/barcode';
+import { findProductMatchByScannedCode } from '../utils/barcode';
 import { buildVietQrPayload } from '../utils/vietqr';
 import { QrCodeSvg } from './QrCodeSvg';
 
@@ -67,6 +68,7 @@ interface PosViewProps {
     note: string;
     buyerCompany?: string;
     buyerTaxCode?: string;
+    buyerAddress?: string;
     buyerEmail?: string;
   }) => Invoice | null;
   onReceiptCreated: (invoice: Invoice) => void;
@@ -77,6 +79,9 @@ interface PosViewProps {
   onToggleAutoEInvoice?: (enabled: boolean) => void;
   onOpenEInvoiceSettings?: () => void;
   onOpenInventory?: () => void;
+  speakerEnabled?: boolean;
+  onToggleSpeaker?: (enabled: boolean) => void;
+  onAnnounceTransferAmount?: (params: { amount: number; reference: string }) => void;
   modalOpen?: boolean;
 }
 
@@ -106,9 +111,13 @@ export function PosView({
   onToggleAutoEInvoice,
   onOpenEInvoiceSettings,
   onOpenInventory,
+  speakerEnabled = true,
+  onToggleSpeaker,
+  onAnnounceTransferAmount,
   modalOpen = false,
 }: PosViewProps) {
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [category, setCategory] = useState<'all' | ProductCategory>('all');
   const [onlyInStock, setOnlyInStock] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -120,6 +129,7 @@ export function PosView({
   const [needVatDetails, setNeedVatDetails] = useState(false);
   const [buyerCompany, setBuyerCompany] = useState('');
   const [buyerTaxCode, setBuyerTaxCode] = useState('');
+  const [buyerAddress, setBuyerAddress] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [scanNotice, setScanNotice] = useState('');
@@ -172,14 +182,18 @@ export function PosView({
   }, [products]);
 
   const filteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return products.filter((p) => {
       if (category !== 'all' && p.category !== category) return false;
       if (onlyInStock && p.stock <= 0) return false;
       if (!q) return true;
-      return p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        Boolean(p.packSku && p.packSku.toLowerCase().includes(q))
+      );
     });
-  }, [products, search, category, onlyInStock]);
+  }, [products, deferredSearch, category, onlyInStock]);
 
   const cartLines = useMemo(() => {
     return cart
@@ -278,6 +292,7 @@ export function PosView({
       note,
       buyerCompany: needVatDetails ? buyerCompany : undefined,
       buyerTaxCode: needVatDetails ? buyerTaxCode : undefined,
+      buyerAddress: needVatDetails ? buyerAddress : undefined,
       buyerEmail: needVatDetails ? buyerEmail : undefined,
     });
 
@@ -289,6 +304,7 @@ export function PosView({
       setCustomerId('');
       setBuyerCompany('');
       setBuyerTaxCode('');
+      setBuyerAddress('');
       setBuyerEmail('');
       setNeedVatDetails(false);
       setPaymentMethod('cash');
@@ -325,19 +341,51 @@ export function PosView({
     const q = search.trim();
     if (!q) return;
 
-    const exactSku = findProductByScannedCode(products, q);
-    const target =
-      exactSku ?? (e.key === 'Enter' && filteredProducts.length === 1 ? filteredProducts[0] : null);
-    if (!target) return;
+    const matched = findProductMatchByScannedCode(products, q);
+    const targetMatch =
+      matched ??
+      (e.key === 'Enter' && filteredProducts.length === 1
+        ? { product: filteredProducts[0], unitMode: 'unit' as const }
+        : null);
+    if (!targetMatch) return;
 
     e.preventDefault();
-    if (target.stock <= 0) {
-      showScanNotice(`${target.name} đã hết hàng.`, 2400);
+    const { product: target, unitMode } = targetMatch;
+    const packSize =
+      target.packUnit && target.packSize && target.packSize > 1 ? target.packSize : 1;
+    const requiredBase = unitMode === 'pack' ? packSize : 1;
+    const usedBaseInCart = cart
+      .filter((c) => c.productId === target.id)
+      .reduce(
+        (s, c) => s + c.quantity * ((c.unitMode ?? 'unit') === 'pack' ? packSize : 1),
+        0
+      );
+    const remainingStock = Math.max(0, target.stock - usedBaseInCart);
+    if (target.stock <= 0 || remainingStock < requiredBase) {
+      showScanNotice(
+        target.stock <= 0
+          ? `${target.name} đã hết hàng.`
+          : `${target.name} chỉ còn ${remainingStock} ${target.unit} khả dụng (không đủ 1 ${
+              unitMode === 'pack' ? target.packUnit : target.unit
+            }).`,
+        2600
+      );
       return;
     }
-    onAddToCart(target.id, 'unit');
+
+    onAddToCart(target.id, unitMode);
     setSearch('');
-    showScanNotice(`Đã quét & cộng tiền: ${target.name} (+${formatVND(target.sellPrice)})`, 2200);
+    const unitLabel = unitMode === 'pack' && target.packUnit ? target.packUnit : target.unit;
+    const addedPrice =
+      unitMode === 'pack'
+        ? target.packPrice && target.packPrice > 0
+          ? target.packPrice
+          : target.sellPrice * packSize
+        : target.sellPrice;
+    showScanNotice(
+      `Đã quét 1 ${unitLabel}: ${target.name} (+${formatVND(addedPrice)})`,
+      2200
+    );
   };
 
   const handleParkOrder = () => {
@@ -766,6 +814,23 @@ export function PosView({
                 Boolean(product?.packUnit) &&
                 typeof product?.packSize === 'number' &&
                 product.packSize > 1;
+              const nextMode: 'unit' | 'pack' = mode === 'unit' ? 'pack' : 'unit';
+              const canSwitchMode = (() => {
+                if (!hasPack || !product) return false;
+                const nextMult = nextMode === 'pack' ? product.packSize! : 1;
+                const otherUsed = cart
+                  .filter(
+                    (c) => c.productId === item.productId && (c.unitMode ?? 'unit') !== mode
+                  )
+                  .reduce(
+                    (s, c) =>
+                      s +
+                      c.quantity *
+                        ((c.unitMode ?? 'unit') === 'pack' ? product.packSize! : 1),
+                    0
+                  );
+                return Math.floor((product.stock - otherUsed) / nextMult) >= 1;
+              })();
               return (
                 <div
                   key={`${item.productId}-${mode}`}
@@ -773,7 +838,7 @@ export function PosView({
                 >
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-slate-900 truncate">{displayName}</p>
-                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                    <div className="flex items-center gap-2 mt-1 flex-wrap">
                       <p className="text-xs text-slate-500 font-mono-tabular">
                         {formatVND(pricing.unitPrice)} / {pricing.unitLabel}
                       </p>
@@ -782,13 +847,23 @@ export function PosView({
                           · Giá sỉ
                         </span>
                       )}
-                      {hasPack && (
+                      {hasPack && product && (
                         <button
                           type="button"
+                          disabled={!canSwitchMode}
                           onClick={() => onToggleCartUnitMode(item.productId, mode)}
-                          className="text-[11px] font-medium text-teal-700 hover:underline"
+                          title={
+                            canSwitchMode
+                              ? mode === 'unit'
+                                ? `Chuyển dòng này sang bán theo ${product.packUnit} (${product.packSize} ${product.unit})`
+                                : `Chuyển dòng này về bán theo ${product.unit} lẻ`
+                              : `Tồn kho còn lại không đủ 1 ${product.packUnit} (${product.packSize} ${product.unit})`
+                          }
+                          className="px-1.5 py-0.5 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                         >
-                          Đổi {mode === 'unit' ? product!.packUnit : product!.unit}
+                          {mode === 'unit'
+                            ? `Đổi sang ${product.packUnit} (${product.packSize} ${product.unit})`
+                            : `Đổi sang ${product.unit} lẻ`}
                         </button>
                       )}
                     </div>
@@ -1008,20 +1083,50 @@ export function PosView({
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={totalAmount <= 0}
-                  onClick={() =>
-                    onPrintTransferQr({
-                      amount: totalAmount,
-                      reference: draftRef,
-                    })
-                  }
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  In phiếu mã QR đúng số tiền ({formatVND(totalAmount)})
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={totalAmount <= 0}
+                    onClick={() =>
+                      onPrintTransferQr({
+                        amount: totalAmount,
+                        reference: draftRef,
+                      })
+                    }
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    In phiếu QR ({formatVND(totalAmount)})
+                  </button>
+                  {onAnnounceTransferAmount && (
+                    <button
+                      type="button"
+                      disabled={totalAmount <= 0}
+                      onClick={() =>
+                        onAnnounceTransferAmount({
+                          amount: totalAmount,
+                          reference: draftRef,
+                        })
+                      }
+                      title="Đọc loa thông báo nhận tiền ngay"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed transition-colors shrink-0"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-teal-700" />
+                      Đọc loa
+                    </button>
+                  )}
+                </div>
+                {onToggleSpeaker && (
+                  <label className="flex items-center justify-between text-[11px] text-slate-600 pt-1 border-t border-slate-200 cursor-pointer">
+                    <span>Tự động đọc loa thông báo khi chốt đơn chuyển khoản</span>
+                    <input
+                      type="checkbox"
+                      checked={speakerEnabled}
+                      onChange={(e) => onToggleSpeaker(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                  </label>
+                )}
               </div>
             ) : (
               <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs space-y-1.5">
@@ -1150,6 +1255,13 @@ export function PosView({
                   value={buyerCompany}
                   onChange={(e) => setBuyerCompany(e.target.value)}
                   placeholder="Tên công ty / đơn vị mua hàng"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-teal-600"
+                />
+                <input
+                  type="text"
+                  value={buyerAddress}
+                  onChange={(e) => setBuyerAddress(e.target.value)}
+                  placeholder="Địa chỉ xuất hoá đơn (tuỳ chọn)"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-teal-600"
                 />
                 <div className="grid grid-cols-2 gap-2">

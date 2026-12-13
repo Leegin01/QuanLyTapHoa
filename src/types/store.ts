@@ -29,6 +29,7 @@ export interface Product {
   packUnit?: string;
   packSize?: number;
   packPrice?: number;
+  packSku?: string;
   wholesaleMinQty?: number;
   wholesalePrice?: number;
 }
@@ -77,6 +78,20 @@ export type EInvoiceProviderId =
   | 'fpt'
   | 'custom';
 
+export interface EInvoiceEnvFieldStatus {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'url';
+  required: boolean;
+  isSecret: boolean;
+  placeholder: string;
+  help?: string;
+  configured: boolean;
+  source: 'ui' | 'env' | 'none';
+  value: string;
+  maskedPreview: string;
+}
+
 export interface EInvoiceProviderInfo {
   id: EInvoiceProviderId;
   name: string;
@@ -85,9 +100,10 @@ export interface EInvoiceProviderInfo {
   standard: string;
   defaultEndpoint: string;
   requiredEnvVars: string[];
+  optionalEnvVars?: string[];
   notes: string;
   serverConfigured: boolean;
-  envStatus?: Array<{ key: string; configured: boolean }>;
+  envStatus?: EInvoiceEnvFieldStatus[];
 }
 
 export type EInvoiceIssuanceMode = 'cash_register' | 'standard';
@@ -134,6 +150,7 @@ export interface Invoice {
   customerName: string;
   buyerCompany?: string;
   buyerTaxCode?: string;
+  buyerAddress?: string;
   buyerEmail?: string;
   amountPaid: number;
   note: string;

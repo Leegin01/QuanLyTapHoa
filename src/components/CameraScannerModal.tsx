@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { BrowserMultiFormatReader } from '@zxing/browser';
-import { Camera, X } from 'lucide-react';
+import { Camera, RefreshCw, X } from 'lucide-react';
+import { normalizeScannedCode } from '../utils/barcode';
 
 interface CameraScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDetected: (code: string) => void;
+}
+
+interface CameraDeviceOption {
+  deviceId: string;
+  label: string;
 }
 
 export function CameraScannerModal({
@@ -17,6 +23,8 @@ export function CameraScannerModal({
   const [continuous, setContinuous] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [lastCode, setLastCode] = useState('');
+  const [cameras, setCameras] = useState<CameraDeviceOption[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const lastEmitRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const onDetectedRef = useRef(onDetected);
   const onCloseRef = useRef(onClose);
@@ -33,6 +41,28 @@ export function CameraScannerModal({
   useEffect(() => {
     continuousRef.current = continuous;
   }, [continuous]);
+
+  const refreshCameraList = async () => {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = list
+        .filter((d) => d.kind === 'videoinput')
+        .map((cam, idx) => ({
+          deviceId: cam.deviceId,
+          label: cam.label || `Camera #${idx + 1}`,
+        }));
+      setCameras(videoInputs);
+      if (
+        selectedDeviceId &&
+        videoInputs.every((cam) => cam.deviceId !== selectedDeviceId)
+      ) {
+        setSelectedDeviceId('');
+      }
+    } catch {
+      // Ignore enumerateDevices block
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -54,16 +84,16 @@ export function CameraScannerModal({
         const videoEl = videoRef.current;
         if (!videoEl) return;
 
+        const videoConstraints: MediaTrackConstraints = selectedDeviceId
+          ? { deviceId: { exact: selectedDeviceId } }
+          : { facingMode: { ideal: 'environment' } };
+
         controls = await reader.decodeFromConstraints(
-          {
-            video: {
-              facingMode: { ideal: 'environment' },
-            },
-          },
+          { video: videoConstraints },
           videoEl,
           (result) => {
             if (!active || !result) return;
-            const text = result.getText().trim();
+            const text = normalizeScannedCode(result.getText());
             if (!text) return;
 
             const now = Date.now();
@@ -81,6 +111,9 @@ export function CameraScannerModal({
             }
           }
         );
+        if (active) {
+          void refreshCameraList();
+        }
       } catch (err) {
         if (!active) return;
         setErrorMsg(
@@ -97,7 +130,7 @@ export function CameraScannerModal({
       active = false;
       controls?.stop();
     };
-  }, [isOpen]);
+  }, [isOpen, selectedDeviceId]);
 
   if (!isOpen) return null;
 
@@ -125,6 +158,33 @@ export function CameraScannerModal({
         </div>
 
         <div className="p-4 space-y-3">
+          {cameras.length > 0 && (
+            <div className="flex items-center gap-2">
+              <select
+                value={selectedDeviceId}
+                onChange={(e) => setSelectedDeviceId(e.target.value)}
+                className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                aria-label="Chọn thiết bị camera"
+              >
+                <option value="">Tự chọn camera sau / mặc định</option>
+                {cameras.map((cam) => (
+                  <option key={cam.deviceId} value={cam.deviceId}>
+                    {cam.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void refreshCameraList()}
+                className="p-1.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md"
+                title="Làm mới danh sách camera"
+                aria-label="Làm mới danh sách camera"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div className="relative aspect-[4/3] bg-slate-900 rounded-md overflow-hidden flex items-center justify-center">
             <video
               ref={videoRef}

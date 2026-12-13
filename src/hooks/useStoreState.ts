@@ -121,6 +121,7 @@ function normalizeInvoice(inv: unknown): Invoice | null {
     customerName: typeof raw.customerName === 'string' && raw.customerName ? raw.customerName : 'Khách lẻ',
     buyerCompany: typeof raw.buyerCompany === 'string' ? raw.buyerCompany : undefined,
     buyerTaxCode: typeof raw.buyerTaxCode === 'string' ? raw.buyerTaxCode : undefined,
+    buyerAddress: typeof raw.buyerAddress === 'string' ? raw.buyerAddress : undefined,
     buyerEmail: typeof raw.buyerEmail === 'string' ? raw.buyerEmail : undefined,
     amountPaid: nonNegNum(raw.amountPaid, totalAmount),
     note: typeof raw.note === 'string' ? raw.note : '',
@@ -159,6 +160,7 @@ function sanitizeProducts(list: unknown): Product[] | null {
         typeof p.packPrice === 'number' && Number.isFinite(p.packPrice) && p.packPrice > 0
           ? p.packPrice
           : undefined,
+      packSku: typeof p.packSku === 'string' && p.packSku.trim() ? p.packSku.trim() : undefined,
       wholesaleMinQty:
         typeof p.wholesaleMinQty === 'number' &&
         Number.isFinite(p.wholesaleMinQty) &&
@@ -493,16 +495,54 @@ export function useStoreState() {
   const cartRef = useRef(cart);
   cartRef.current = cart;
 
-  useEffect(() => {
+  const persistTimerRef = useRef<number | null>(null);
+  const lastPersistedStateRef = useRef<PersistedState>(state);
+
+  const flushPersistState = (target: PersistedState = stateRef.current) => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    if (lastPersistedStateRef.current === target) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(target));
+      lastPersistedStateRef.current = target;
       setStorageWarning((prev) => (prev ? '' : prev));
     } catch {
       setStorageWarning(
         'Bộ nhớ trình duyệt đã đầy — không thể tự động lưu thêm thay đổi. Vui lòng tải tệp sao lưu JSON ngay trong mục Báo cáo & Cài đặt.'
       );
     }
+  };
+
+  useEffect(() => {
+    if (lastPersistedStateRef.current === state) return;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      flushPersistState(state);
+    }, 120);
   }, [state]);
+
+  useEffect(() => {
+    const flushNow = () => flushPersistState(stateRef.current);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      }
+    };
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushNow();
+    };
+  }, []);
 
   const clearStorageWarning = () => setStorageWarning('');
 
@@ -655,7 +695,10 @@ export function useStoreState() {
         (i) => i.productId === productId && (i.unitMode ?? 'unit') === nextMode
       );
       if (existingNext) {
-        const mergedQty = Math.min(existingNext.quantity + 1, maxNextQty + existingNext.quantity);
+        const mergedQty = Math.min(
+          existingNext.quantity + target.quantity,
+          maxNextQty + existingNext.quantity
+        );
         const nextCart = withoutTarget.map((i) =>
           i.productId === productId && (i.unitMode ?? 'unit') === nextMode
             ? { ...i, quantity: mergedQty }
@@ -799,6 +842,7 @@ export function useStoreState() {
     note: string;
     buyerCompany?: string;
     buyerTaxCode?: string;
+    buyerAddress?: string;
     buyerEmail?: string;
   }): Invoice | null => {
     if (!staffHasPermission(stateRef.current, 'pos')) return null;
@@ -873,6 +917,7 @@ export function useStoreState() {
       customerName: customer ? customer.name : 'Khách lẻ',
       buyerCompany: params.buyerCompany?.trim() || undefined,
       buyerTaxCode: params.buyerTaxCode?.trim() || undefined,
+      buyerAddress: params.buyerAddress?.trim() || undefined,
       buyerEmail: params.buyerEmail?.trim() || undefined,
       amountPaid:
         params.paymentMethod === 'credit'
@@ -1003,7 +1048,7 @@ export function useStoreState() {
           buyerName: invoice.customerName,
           buyerCompany: invoice.buyerCompany ?? '',
           buyerTaxCode: invoice.buyerTaxCode ?? '',
-          buyerAddress: customer?.address ?? '',
+          buyerAddress: invoice.buyerAddress || customer?.address || '',
           buyerEmail: invoice.buyerEmail ?? '',
           discount: invoice.discount,
           items: invoice.items.map((i) => ({
@@ -1819,6 +1864,7 @@ export function useStoreState() {
       if (!sanitized) return false;
       stateRef.current = sanitized;
       cartRef.current = [];
+      flushPersistState(sanitized);
       setState(sanitized);
       setCart([]);
       return true;
@@ -1829,12 +1875,17 @@ export function useStoreState() {
 
   const resetDemoData = () => {
     if (!staffHasPermission(stateRef.current, 'reports')) return;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
     const fresh = createDemoState();
     try {
       for (const k of LEGACY_KEYS) {
         localStorage.removeItem(k);
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+      lastPersistedStateRef.current = fresh;
       setStorageWarning('');
     } catch {
       // Ignore storage errors
@@ -1870,12 +1921,17 @@ export function useStoreState() {
 
   const resetBlankAll = () => {
     if (!staffHasPermission(stateRef.current, 'reports')) return;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
     const blank = createBlankState();
     try {
       for (const k of LEGACY_KEYS) {
         localStorage.removeItem(k);
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(blank));
+      lastPersistedStateRef.current = blank;
       setStorageWarning('');
     } catch {
       // Ignore storage errors

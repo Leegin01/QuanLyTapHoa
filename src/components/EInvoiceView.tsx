@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -6,15 +6,20 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   FileCheck2,
+  KeyRound,
   RefreshCw,
+  Save,
   Search,
   Send,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   EInvoiceConfig,
+  EInvoiceEnvFieldStatus,
   EInvoiceProviderId,
   EInvoiceProviderInfo,
   EInvoiceResult,
@@ -34,16 +39,46 @@ interface EInvoiceViewProps {
   ) => Promise<{ ok: true; result: EInvoiceResult } | { ok: false; message: string }>;
 }
 
+const TAX_STANDARD_LABEL = 'Thông tư 91/2026/TT-BTC · NĐ 254/2026/NĐ-CP';
+
+function makeFallbackField(
+  key: string,
+  label: string,
+  type: 'text' | 'password' | 'url',
+  required: boolean,
+  placeholder: string,
+  help?: string
+): EInvoiceEnvFieldStatus {
+  return {
+    key,
+    label,
+    type,
+    required,
+    isSecret: type === 'password',
+    placeholder,
+    help,
+    configured: false,
+    source: 'none',
+    value: '',
+    maskedPreview: '',
+  };
+}
+
 const FALLBACK_PROVIDERS: EInvoiceProviderInfo[] = [
   {
     id: 'misa',
     name: 'MISA meInvoice',
     vendor: 'Công ty Cổ phần MISA',
     protocol: 'REST JSON API v3',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://api.meinvoice.vn/api/v3/itg/invoicepublishing',
     requiredEnvVars: ['MISA_APP_ID', 'MISA_ACCESS_TOKEN'],
-    notes: 'Hỗ trợ ký số HSM / USB Token qua cổng MISA meInvoice.',
+    optionalEnvVars: [],
+    envStatus: [
+      makeFallbackField('MISA_APP_ID', 'AppID kết nối (MISA_APP_ID)', 'text', true, 'VD: 8f2d1c40-xxxx-xxxx-xxxx'),
+      makeFallbackField('MISA_ACCESS_TOKEN', 'Access Token bảo mật (MISA_ACCESS_TOKEN)', 'password', true, 'Dán Access Token từ meInvoice.vn'),
+    ],
+    notes: 'Hỗ trợ ký số HSM / USB Token và hoá đơn khởi tạo từ máy tính tiền qua cổng MISA meInvoice.',
     serverConfigured: false,
   },
   {
@@ -51,10 +86,15 @@ const FALLBACK_PROVIDERS: EInvoiceProviderInfo[] = [
     name: 'Viettel S-Invoice',
     vendor: 'Tập đoàn Viettel',
     protocol: 'REST JSON API v2',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: TAX_STANDARD_LABEL,
     defaultEndpoint:
       'https://api-vinvoice.viettel.vn/services/einvoiceapplication/api/InvoiceAPI/InvoiceWS/createInvoice',
     requiredEnvVars: ['VIETTEL_USERNAME', 'VIETTEL_PASSWORD'],
+    optionalEnvVars: [],
+    envStatus: [
+      makeFallbackField('VIETTEL_USERNAME', 'Tài khoản API (VIETTEL_USERNAME)', 'text', true, 'VD: 0312345678'),
+      makeFallbackField('VIETTEL_PASSWORD', 'Mật khẩu API (VIETTEL_PASSWORD)', 'password', true, 'Mật khẩu người dùng API S-Invoice'),
+    ],
     notes: 'Kết nối trực tiếp S-Invoice, hỗ trợ tạo và phát hành hoá đơn khởi tạo từ máy tính tiền.',
     serverConfigured: false,
   },
@@ -63,7 +103,7 @@ const FALLBACK_PROVIDERS: EInvoiceProviderInfo[] = [
     name: 'VNPT E-Invoice',
     vendor: 'Tập đoàn VNPT',
     protocol: 'SOAP / XML ImportAndPublish',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://<donvi>.vnpt-invoice.com.vn/PublishService.asmx',
     requiredEnvVars: [
       'VNPT_SERVICE_URL',
@@ -72,7 +112,15 @@ const FALLBACK_PROVIDERS: EInvoiceProviderInfo[] = [
       'VNPT_USERNAME',
       'VNPT_PASSWORD',
     ],
-    notes: 'Chuẩn hoá dữ liệu XML theo định dạng PublishService của VNPT.',
+    optionalEnvVars: [],
+    envStatus: [
+      makeFallbackField('VNPT_SERVICE_URL', 'URL PublishService (VNPT_SERVICE_URL)', 'url', true, 'https://<donvi>.vnpt-invoice.com.vn/PublishService.asmx'),
+      makeFallbackField('VNPT_ACCOUNT', 'Account tích hợp (VNPT_ACCOUNT)', 'text', true, 'Tài khoản Account do VNPT cấp'),
+      makeFallbackField('VNPT_AC_PASS', 'Mật khẩu Account (VNPT_AC_PASS)', 'password', true, 'Mật khẩu ACpass'),
+      makeFallbackField('VNPT_USERNAME', 'Username phát hành (VNPT_USERNAME)', 'text', true, 'Tài khoản ServiceRole phát hành'),
+      makeFallbackField('VNPT_PASSWORD', 'Password phát hành (VNPT_PASSWORD)', 'password', true, 'Mật khẩu ServiceRole'),
+    ],
+    notes: 'Chuẩn hoá dữ liệu XML theo định dạng PublishService của VNPT và thông tư mới.',
     serverConfigured: false,
   },
   {
@@ -80,10 +128,15 @@ const FALLBACK_PROVIDERS: EInvoiceProviderInfo[] = [
     name: 'BKAV eHoadon',
     vendor: 'Tập đoàn Công nghệ BKAV',
     protocol: 'Partner REST / ExecCommand',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://ws.ehoadon.vn/WSPublic/ExecCommand',
     requiredEnvVars: ['BKAV_PARTNER_GUID', 'BKAV_PARTNER_TOKEN'],
-    notes: 'Tương thích lệnh CmdType 100 (tạo mới & phát hành hoá đơn điện tử).',
+    optionalEnvVars: [],
+    envStatus: [
+      makeFallbackField('BKAV_PARTNER_GUID', 'Partner GUID (BKAV_PARTNER_GUID)', 'text', true, 'Mã PartnerGUID do BKAV cấp'),
+      makeFallbackField('BKAV_PARTNER_TOKEN', 'Partner Token (BKAV_PARTNER_TOKEN)', 'password', true, 'Mã PartnerToken bảo mật'),
+    ],
+    notes: 'Tương thích lệnh CmdType 100 (tạo mới & phát hành hoá đơn điện tử máy tính tiền / có mã).',
     serverConfigured: false,
   },
   {
@@ -91,10 +144,23 @@ const FALLBACK_PROVIDERS: EInvoiceProviderInfo[] = [
     name: 'EasyInvoice',
     vendor: 'Softdreams',
     protocol: 'REST JSON / XML',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://api.easyinvoice.vn/api/publish/importAndIssueInvoice',
     requiredEnvVars: ['EASYINVOICE_USERNAME', 'EASYINVOICE_PASSWORD'],
-    notes: 'Phù hợp hộ kinh doanh và cửa hàng bán lẻ phát hành hoá đơn từ máy tính tiền.',
+    optionalEnvVars: ['EASYINVOICE_API_URL'],
+    envStatus: [
+      makeFallbackField('EASYINVOICE_USERNAME', 'Username API (EASYINVOICE_USERNAME)', 'text', true, 'Tài khoản tích hợp EasyInvoice'),
+      makeFallbackField('EASYINVOICE_PASSWORD', 'Password API (EASYINVOICE_PASSWORD)', 'password', true, 'Mật khẩu tích hợp EasyInvoice'),
+      makeFallbackField(
+        'EASYINVOICE_API_URL',
+        'URL cổng riêng (EASYINVOICE_API_URL · tuỳ chọn)',
+        'url',
+        false,
+        'https://api.easyinvoice.vn/api/publish/importAndIssueInvoice',
+        'Để trống nếu dùng cổng mặc định của Softdreams.'
+      ),
+    ],
+    notes: 'Phù hợp hộ kinh doanh và cửa hàng bán lẻ phát hành hoá đơn khởi tạo từ máy tính tiền.',
     serverConfigured: false,
   },
   {
@@ -102,53 +168,63 @@ const FALLBACK_PROVIDERS: EInvoiceProviderInfo[] = [
     name: 'FPT.eInvoice',
     vendor: 'FPT Information System',
     protocol: 'REST JSON API',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://api.einvoice.fpt.com.vn/create-icr',
     requiredEnvVars: ['FPT_USERNAME', 'FPT_PASSWORD'],
-    notes: 'Kết nối qua API create-icr chuẩn Thông tư 78 của FPT.',
+    optionalEnvVars: [],
+    envStatus: [
+      makeFallbackField('FPT_USERNAME', 'Username API (FPT_USERNAME)', 'text', true, 'Tài khoản tích hợp FPT.eInvoice'),
+      makeFallbackField('FPT_PASSWORD', 'Password API (FPT_PASSWORD)', 'password', true, 'Mật khẩu tích hợp FPT.eInvoice'),
+    ],
+    notes: 'Kết nối qua API create-icr chuẩn Thông tư 91/2026/TT-BTC của FPT.',
     serverConfigured: false,
   },
   {
     id: 'custom',
     name: 'Webhook / Cổng khác',
     vendor: 'Tuỳ chỉnh (KiotViet, Sapo, MobiFone, CyberBill...)',
-    protocol: 'Universal JSON + TT78 XML',
-    standard: 'Thông tư 78 / NĐ 123',
-    defaultEndpoint: 'Cấu hình qua Secrets EINVOICE_CUSTOM_ENDPOINT',
+    protocol: 'Universal JSON + XML TT91/2026',
+    standard: TAX_STANDARD_LABEL,
+    defaultEndpoint: 'Cấu hình qua EINVOICE_CUSTOM_ENDPOINT',
     requiredEnvVars: ['EINVOICE_CUSTOM_ENDPOINT'],
-    notes: 'Gửi gói dữ liệu JSON và XML chuẩn Thông tư 78 tới bất kỳ cổng trung gian nào.',
+    optionalEnvVars: ['EINVOICE_CUSTOM_BEARER_TOKEN'],
+    envStatus: [
+      makeFallbackField('EINVOICE_CUSTOM_ENDPOINT', 'URL Webhook / API HTTPS (EINVOICE_CUSTOM_ENDPOINT)', 'url', true, 'https://api.nha-cung-cap.vn/einvoice/issue'),
+      makeFallbackField('EINVOICE_CUSTOM_BEARER_TOKEN', 'Bearer Token xác thực (EINVOICE_CUSTOM_BEARER_TOKEN · tuỳ chọn)', 'password', false, 'Token xác thực nếu cổng yêu cầu'),
+    ],
+    notes: 'Gửi gói dữ liệu JSON và XML chuẩn Thông tư 91/2026/TT-BTC tới bất kỳ cổng trung gian nào.',
     serverConfigured: false,
   },
 ];
 
 const VENDOR_GUIDES: Record<EInvoiceProviderId, string[]> = {
   misa: [
-    'Đăng nhập meInvoice.vn → Kết nối phần mềm khác → lấy AppID (MISA_APP_ID) và Access Token (MISA_ACCESS_TOKEN).',
-    'Khai báo đúng Mẫu số (VD: 1/001) và Ký hiệu (VD: 1C26MTT) khớp với tờ khai đã duyệt trên MISA.',
+    'Đăng nhập meInvoice.vn → Kết nối phần mềm khác → lấy AppID (MISA_APP_ID) và Access Token (MISA_ACCESS_TOKEN), rồi nhập trực tiếp vào ô bên dưới.',
+    'Khai báo đúng Mẫu số (VD: 1/001) và Ký hiệu khớp với tờ khai đã duyệt trên MISA theo Thông tư 91/2026/TT-BTC.',
   ],
   viettel: [
-    'Đăng nhập vinvoice.viettel.vn → Quản lý người dùng API → lấy Tài khoản (VIETTEL_USERNAME) và Mật khẩu (VIETTEL_PASSWORD).',
+    'Đăng nhập vinvoice.viettel.vn → Quản lý người dùng API → lấy Tài khoản (VIETTEL_USERNAME) và Mật khẩu (VIETTEL_PASSWORD) nhập trực tiếp vào hệ thống.',
     'Nhập đúng Mã số thuế của hộ kinh doanh/công ty ở ô bên trái để tạo đường dẫn xuất hoá đơn Viettel.',
   ],
   vnpt: [
-    'Lấy đường dẫn PublishService.asmx của tỉnh/đơn vị (VNPT_SERVICE_URL) kèm Account/ACpass và User/Pass tích hợp.',
-    'Phần mềm tự đóng gói SOAP XML chuẩn ImportAndPublishInv để ký và phát hành sang VNPT.',
+    'Lấy đường dẫn PublishService.asmx của tỉnh/đơn vị (VNPT_SERVICE_URL) kèm Account/ACpass và User/Pass tích hợp nhập trực tiếp vào biểu mẫu bên dưới.',
+    'Phần mềm tự đóng gói SOAP XML chuẩn ImportAndPublishInv theo Thông tư 91/2026 để ký và phát hành sang VNPT.',
   ],
   bkav: [
-    'Liên hệ tổng đài hoặc mở quản trị eHoadon → Tích hợp API → lấy PartnerGUID và PartnerToken.',
-    'Điền 2 biến BKAV_PARTNER_GUID và BKAV_PARTNER_TOKEN vào Secrets / .env để gửi lệnh CmdType 100.',
+    'Mở quản trị BKAV eHoadon → Tích hợp API → lấy PartnerGUID và PartnerToken, sau đó điền trực tiếp vào 2 ô bên dưới và bấm Lưu.',
+    'Hệ thống tự gửi lệnh CmdType 100 tạo mới và phát hành hoá đơn điện tử khởi tạo từ máy tính tiền.',
   ],
   easyinvoice: [
-    'Mở cổng quản trị EasyInvoice → Tài khoản tích hợp API → lấy EASYINVOICE_USERNAME và EASYINVOICE_PASSWORD.',
-    'Nếu dùng tên miền riêng do Softdreams cấp, thêm biến tuỳ chọn EASYINVOICE_API_URL.',
+    'Mở cổng quản trị EasyInvoice → Tài khoản tích hợp API → lấy EASYINVOICE_USERNAME và EASYINVOICE_PASSWORD nhập trực tiếp bên dưới.',
+    'Nếu dùng tên miền riêng do Softdreams cấp, điền thêm URL vào ô EASYINVOICE_API_URL.',
   ],
   fpt: [
-    'Mở cổng FPT.eInvoice → Cấu hình tích hợp API → lấy FPT_USERNAME và FPT_PASSWORD.',
+    'Mở cổng FPT.eInvoice → Cấu hình tích hợp API → lấy FPT_USERNAME và FPT_PASSWORD nhập vào khung cấu hình kết nối.',
     'Mẫu số & Ký hiệu điền theo dải số phát hành máy tính tiền đã đăng ký với Cơ quan Thuế.',
   ],
   custom: [
-    'Nhập URL HTTPS nhận Webhook của cổng trung gian vào biến EINVOICE_CUSTOM_ENDPOINT.',
-    'Nếu cổng yêu cầu xác thực Bearer Token, thêm thêm biến EINVOICE_CUSTOM_BEARER_TOKEN.',
+    'Nhập URL HTTPS nhận Webhook của cổng trung gian vào ô EINVOICE_CUSTOM_ENDPOINT.',
+    'Nếu cổng yêu cầu xác thực Bearer Token, nhập thêm vào ô EINVOICE_CUSTOM_BEARER_TOKEN.',
   ],
 };
 
@@ -168,6 +244,14 @@ function isValidTaxCode(code: string): boolean {
   return /^\d{10}(-\d{3})?$/.test(code.trim());
 }
 
+function buildInitialEnvDraft(fields: EInvoiceEnvFieldStatus[]): Record<string, string> {
+  const draft: Record<string, string> = {};
+  for (const field of fields) {
+    draft[field.key] = field.isSecret ? '' : field.value || '';
+  }
+  return draft;
+}
+
 export function EInvoiceView({
   config,
   settings,
@@ -175,6 +259,11 @@ export function EInvoiceView({
   onUpdateConfig,
   onIssueEInvoice,
 }: EInvoiceViewProps) {
+  const yearShort = String(new Date().getFullYear()).slice(-2);
+  const suggestedCashRegisterSeries = `1C${yearShort}MTT`;
+  const suggestedStandardSeries = `1C${yearShort}TMT`;
+
+  const [standardLabel, setStandardLabel] = useState(TAX_STANDARD_LABEL);
   const [providers, setProviders] = useState<EInvoiceProviderInfo[]>(FALLBACK_PROVIDERS);
   const [serverReachable, setServerReachable] = useState(true);
   const [refreshingProviders, setRefreshingProviders] = useState(false);
@@ -185,11 +274,18 @@ export function EInvoiceView({
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testing, setTesting] = useState(false);
 
+  const [envDraft, setEnvDraft] = useState<Record<string, string>>({});
+  const [visibleSecrets, setVisibleSecrets] = useState<Record<string, boolean>>({});
+  const [savingEnv, setSavingEnv] = useState(false);
+  const [clearingEnv, setClearingEnv] = useState(false);
+  const [envNotice, setEnvNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
   const [issuingId, setIssuingId] = useState<string | null>(null);
   const [batchIssuing, setBatchIssuing] = useState(false);
   const [issueFeedback, setIssueFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   const [queueSearch, setQueueSearch] = useState('');
+  const deferredQueueSearch = useDeferredValue(queueSearch);
   const [queueFilter, setQueueFilter] = useState<'all' | 'pending' | 'issued'>('all');
 
   const [inspectData, setInspectData] = useState<{
@@ -210,7 +306,13 @@ export function EInvoiceView({
     try {
       const res = await fetch('/api/einvoice/providers');
       if (!res.ok) throw new Error('HTTP error');
-      const data = (await res.json()) as { providers?: EInvoiceProviderInfo[] };
+      const data = (await res.json()) as {
+        standard?: string;
+        providers?: EInvoiceProviderInfo[];
+      };
+      if (data.standard) {
+        setStandardLabel(data.standard);
+      }
       if (Array.isArray(data.providers) && data.providers.length > 0) {
         setProviders(data.providers);
         setServerReachable(true);
@@ -226,8 +328,32 @@ export function EInvoiceView({
     void fetchProvidersStatus();
   }, [fetchProvidersStatus]);
 
-  const activeProviderMeta =
-    providers.find((p) => p.id === form.provider) ?? FALLBACK_PROVIDERS[0];
+  const activeProviderMeta = useMemo(() => {
+    const found = providers.find((p) => p.id === form.provider);
+    if (found) return found;
+    return FALLBACK_PROVIDERS.find((p) => p.id === form.provider) ?? FALLBACK_PROVIDERS[0];
+  }, [providers, form.provider]);
+
+  const activeEnvFields = useMemo<EInvoiceEnvFieldStatus[]>(() => {
+    if (activeProviderMeta.envStatus && activeProviderMeta.envStatus.length > 0) {
+      return activeProviderMeta.envStatus;
+    }
+    const fallback = FALLBACK_PROVIDERS.find((p) => p.id === activeProviderMeta.id);
+    if (fallback?.envStatus) return fallback.envStatus;
+    return activeProviderMeta.requiredEnvVars.map((key) =>
+      makeFallbackField(key, key, key.includes('TOKEN') || key.includes('PASS') ? 'password' : 'text', true, '')
+    );
+  }, [activeProviderMeta]);
+
+  useEffect(() => {
+    setEnvDraft(buildInitialEnvDraft(activeEnvFields));
+    setVisibleSecrets({});
+  }, [activeProviderMeta.id, activeEnvFields]);
+
+  const hasSavedUiCredentials = useMemo(
+    () => activeEnvFields.some((f) => f.source === 'ui'),
+    [activeEnvFields]
+  );
 
   const completedInvoices = useMemo(
     () => invoices.filter((inv) => inv.status !== 'voided'),
@@ -240,7 +366,7 @@ export function EInvoiceView({
   );
 
   const filteredQueue = useMemo(() => {
-    const q = queueSearch.trim().toLowerCase();
+    const q = deferredQueueSearch.trim().toLowerCase();
     return completedInvoices.filter((inv) => {
       if (queueFilter === 'pending' && inv.eInvoice) return false;
       if (queueFilter === 'issued' && !inv.eInvoice) return false;
@@ -254,20 +380,23 @@ export function EInvoiceView({
         (inv.eInvoice?.lookupCode ?? '').toLowerCase().includes(q)
       );
     });
-  }, [completedInvoices, queueSearch, queueFilter]);
+  }, [completedInvoices, deferredQueueSearch, queueFilter]);
 
   const handleSelectProvider = (providerId: EInvoiceProviderId) => {
     const next = { ...form, provider: providerId };
     setForm(next);
     onUpdateConfig(next);
     setTestResult(null);
-    setSaveNotice({ ok: true, text: `Đã chuyển sang ${providers.find((p) => p.id === providerId)?.name ?? providerId}.` });
+    setEnvNotice(null);
+    setSaveNotice({
+      ok: true,
+      text: `Đã chuyển sang ${providers.find((p) => p.id === providerId)?.name ?? providerId}.`,
+    });
   };
 
   const applyModePreset = (mode: 'cash_register' | 'standard') => {
-    const yearShort = String(new Date().getFullYear()).slice(-2);
     const nextSeries =
-      mode === 'cash_register' ? `1C${yearShort}MTT` : `1C${yearShort}TMT`;
+      mode === 'cash_register' ? suggestedCashRegisterSeries : suggestedStandardSeries;
     setForm((prev) => ({
       ...prev,
       issuanceMode: mode,
@@ -289,7 +418,9 @@ export function EInvoiceView({
 
     const templateCode = form.templateCode.trim() || '1/001';
     const defaultSeries =
-      form.issuanceMode === 'cash_register' ? '1C26MTT' : '1C26TMT';
+      form.issuanceMode === 'cash_register'
+        ? suggestedCashRegisterSeries
+        : suggestedStandardSeries;
     const invoiceSeries = form.invoiceSeries.trim().toUpperCase() || defaultSeries;
     const startingNumber = Math.max(1, Math.floor(Number(form.startingNumber) || 1));
 
@@ -314,6 +445,118 @@ export function EInvoiceView({
     setSaveNotice({ ok: true, text: 'Đã lưu toàn bộ cấu hình hoá đơn điện tử.' });
   };
 
+  const handleSaveCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingEnv(true);
+    setEnvNotice(null);
+    try {
+      const res = await fetch('/api/einvoice/credentials', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: form.provider,
+          credentials: envDraft,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        serverConfigured?: boolean;
+        envStatus?: EInvoiceEnvFieldStatus[];
+      };
+      if (!res.ok || !data.ok) {
+        setEnvNotice({
+          ok: false,
+          text: data.message || 'Không thể lưu biến kết nối vào máy chủ.',
+        });
+        return;
+      }
+
+      if (Array.isArray(data.envStatus)) {
+        setProviders((prev) =>
+          prev.map((p) =>
+            p.id === form.provider
+              ? {
+                  ...p,
+                  serverConfigured: Boolean(data.serverConfigured),
+                  envStatus: data.envStatus,
+                }
+              : p
+          )
+        );
+        setEnvDraft(buildInitialEnvDraft(data.envStatus));
+      } else {
+        await fetchProvidersStatus();
+      }
+
+      setServerReachable(true);
+      setTestResult(null);
+      setEnvNotice({
+        ok: true,
+        text: data.message || 'Đã lưu biến kết nối hoá đơn điện tử vào hệ thống.',
+      });
+    } catch {
+      setServerReachable(false);
+      setEnvNotice({
+        ok: false,
+        text: 'Không thể kết nối máy chủ nội bộ (/api/einvoice/credentials) để lưu biến môi trường.',
+      });
+    } finally {
+      setSavingEnv(false);
+    }
+  };
+
+  const handleClearCredentials = async () => {
+    setClearingEnv(true);
+    setEnvNotice(null);
+    try {
+      const res = await fetch(`/api/einvoice/credentials/${encodeURIComponent(form.provider)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        serverConfigured?: boolean;
+        envStatus?: EInvoiceEnvFieldStatus[];
+      };
+      if (!res.ok || !data.ok) {
+        setEnvNotice({
+          ok: false,
+          text: data.message || 'Không thể xoá biến kết nối đã lưu.',
+        });
+        return;
+      }
+      if (Array.isArray(data.envStatus)) {
+        setProviders((prev) =>
+          prev.map((p) =>
+            p.id === form.provider
+              ? {
+                  ...p,
+                  serverConfigured: Boolean(data.serverConfigured),
+                  envStatus: data.envStatus,
+                }
+              : p
+          )
+        );
+        setEnvDraft(buildInitialEnvDraft(data.envStatus));
+      } else {
+        await fetchProvidersStatus();
+      }
+      setTestResult(null);
+      setEnvNotice({
+        ok: true,
+        text: data.message || 'Đã xoá biến kết nối đã lưu trong hệ thống.',
+      });
+    } catch {
+      setEnvNotice({
+        ok: false,
+        text: 'Không thể liên hệ máy chủ nội bộ để xoá biến kết nối.',
+      });
+    } finally {
+      setClearingEnv(false);
+    }
+  };
+
   const handleTestConnection = async () => {
     const clean = sanitizeAndValidateForm();
     if (!clean) return;
@@ -331,6 +574,7 @@ export function EInvoiceView({
         body: JSON.stringify({
           provider: clean.provider,
           sellerTaxCode: clean.sellerTaxCode,
+          verifyNetwork: true,
         }),
       });
       let data: { ok?: boolean; message?: string } = {};
@@ -400,6 +644,7 @@ export function EInvoiceView({
           buyerName: sampleInv?.customerName ?? 'Khách lẻ',
           buyerCompany: sampleInv?.buyerCompany ?? '',
           buyerTaxCode: sampleInv?.buyerTaxCode ?? '',
+          buyerAddress: sampleInv?.buyerAddress ?? '',
           buyerEmail: sampleInv?.buyerEmail ?? '',
           discount: sampleInv?.discount ?? 0,
           items: sampleInv?.items.length
@@ -511,6 +756,11 @@ export function EInvoiceView({
     });
   };
 
+  const allProviderEnvKeys = useMemo(() => {
+    const optional = activeProviderMeta.optionalEnvVars ?? [];
+    return [...activeProviderMeta.requiredEnvVars, ...optional];
+  }, [activeProviderMeta]);
+
   return (
     <div className="space-y-6">
       {/* Provider Directory */}
@@ -518,15 +768,15 @@ export function EInvoiceView({
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              1. Chọn nhà cung cấp phần mềm xuất hoá đơn điện tử
+              1. Chọn nhà cung cấp phần mềm xuất hoá đơn điện tử ({standardLabel})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Bấm chọn bất kỳ nhà cung cấp nào bên dưới để thiết lập Mẫu số, Ký hiệu và thuế suất
+              Bấm chọn nhà cung cấp để thiết lập Mẫu số, Ký hiệu và nhập trực tiếp biến môi trường kết nối API
             </p>
           </div>
           <span className="text-xs text-slate-500 font-mono-tabular">
             {providers.filter((p) => p.serverConfigured).length}/{providers.length} cổng truyền API
-            trực tiếp · {providers.length}/{providers.length} cổng xuất XML chuẩn TT78
+            trực tiếp · {providers.length}/{providers.length} cổng xuất XML chuẩn TT91/2026
           </span>
         </div>
 
@@ -563,7 +813,7 @@ export function EInvoiceView({
                   >
                     {provider.serverConfigured
                       ? 'Đã kết nối API trực tiếp'
-                      : 'Sẵn sàng xuất XML/JSON TT78'}
+                      : 'Sẵn sàng xuất XML/JSON TT91/2026'}
                   </p>
                 </div>
               </button>
@@ -572,7 +822,7 @@ export function EInvoiceView({
         </div>
       </div>
 
-      {/* Config + Connection Status */}
+      {/* Config + In-App Environment Variables */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={handleSaveConfig}
@@ -584,7 +834,7 @@ export function EInvoiceView({
                 2. Cấu hình phát hành tại quầy · {activeProviderMeta.name}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Chỉnh sửa trực tiếp thông số doanh nghiệp / hộ kinh doanh và quy tắc tính thuế
+                Chỉnh sửa thông số hộ kinh doanh / doanh nghiệp theo {standardLabel}
               </p>
             </div>
             <button
@@ -594,14 +844,14 @@ export function EInvoiceView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 transition-colors whitespace-nowrap"
             >
               <Eye className="w-3.5 h-3.5" />
-              {previewLoading ? 'Đang tạo mẫu...' : 'Xem trước XML TT78'}
+              {previewLoading ? 'Đang tạo mẫu...' : 'Xem trước XML TT91/2026'}
             </button>
           </div>
 
           {/* Issuance Mode */}
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Hình thức hoá đơn điện tử (Nghị định 70 / Thông tư 78)
+              Hình thức hoá đơn điện tử ({standardLabel})
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
@@ -617,7 +867,8 @@ export function EInvoiceView({
                   Khởi tạo từ máy tính tiền (MTT)
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Phù hợp tạp hoá / bán lẻ · Ký hiệu gợi ý <span className="font-mono-tabular">1C26MTT</span>
+                  Phù hợp tạp hoá / bán lẻ · Ký hiệu gợi ý{' '}
+                  <span className="font-mono-tabular">{suggestedCashRegisterSeries}</span>
                 </p>
               </button>
               <button
@@ -633,7 +884,8 @@ export function EInvoiceView({
                   HĐĐT có mã CQT thông thường
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Xuất cho công ty / đại lý · Ký hiệu gợi ý <span className="font-mono-tabular">1C26TMT</span>
+                  Xuất cho công ty / đại lý · Ký hiệu gợi ý{' '}
+                  <span className="font-mono-tabular">{suggestedStandardSeries}</span>
                 </p>
               </button>
             </div>
@@ -707,7 +959,7 @@ export function EInvoiceView({
                   setForm({ ...form, invoiceSeries: e.target.value.toUpperCase() });
                   setSaveNotice(null);
                 }}
-                placeholder="1C26MTT"
+                placeholder={suggestedCashRegisterSeries}
                 className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
             </div>
@@ -761,7 +1013,7 @@ export function EInvoiceView({
                   setForm({ ...form, taxAuthorityCode: e.target.value.toUpperCase() });
                   setSaveNotice(null);
                 }}
-                placeholder="VD: M1-26-12345"
+                placeholder={`VD: M1-${yearShort}-12345`}
                 className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
             </div>
@@ -845,13 +1097,13 @@ export function EInvoiceView({
           )}
         </form>
 
-        {/* Server Security & Readiness Info */}
+        {/* Direct In-App Environment Variables & Connection Status */}
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-200 pb-3 gap-2">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
               <h3 className="text-sm font-semibold text-slate-900">
-                Kết nối API &amp; Bảo mật máy chủ
+                Kết nối API &amp; Biến môi trường máy chủ
               </h3>
             </div>
             <div className="flex items-center gap-2">
@@ -860,7 +1112,7 @@ export function EInvoiceView({
                   activeProviderMeta.serverConfigured ? 'text-emerald-700' : 'text-teal-700'
                 }`}
               >
-                {activeProviderMeta.serverConfigured ? 'API Trực tiếp' : 'Chuẩn XML TT78'}
+                {activeProviderMeta.serverConfigured ? 'API Trực tiếp' : 'Chuẩn XML TT91/2026'}
               </span>
               <button
                 type="button"
@@ -885,12 +1137,12 @@ export function EInvoiceView({
             <p className="font-semibold">
               {activeProviderMeta.serverConfigured
                 ? `Đã sẵn sàng truyền trực tiếp tới ${activeProviderMeta.name}`
-                : `Chế độ xuất XML/JSON chuẩn Thông tư 78 (${activeProviderMeta.name})`}
+                : `Chế độ xuất XML/JSON chuẩn ${standardLabel} (${activeProviderMeta.name})`}
             </p>
             <p className="leading-relaxed">
               {activeProviderMeta.serverConfigured
                 ? 'Máy chủ đã có đủ mã xác thực API. Khi bấm Phát hành HĐĐT, đơn sẽ được gửi thẳng sang cổng nhà cung cấp.'
-                : 'Bạn đã có thể phát hành và tải tệp XML/JSON chuẩn Thông tư 78 ngay. Để gửi thẳng API sang nhà cung cấp, hãy thêm các mã bảo mật bên dưới vào mục Secrets / .env của máy chủ.'}
+                : 'Bạn có thể nhập trực tiếp các biến kết nối API ngay bên dưới để kích hoạt phát hành trực tiếp, hoặc xuất tệp XML/JSON chuẩn TT91/2026.'}
             </p>
           </div>
 
@@ -903,19 +1155,21 @@ export function EInvoiceView({
             </p>
           </div>
 
-          {/* Per-variable readiness checklist + copyable Secrets snippet */}
-          <div className="space-y-2.5 text-xs border-t border-slate-200 pt-3">
+          {/* Interactive Environment Variable Form */}
+          <form
+            onSubmit={handleSaveCredentials}
+            className="space-y-3 text-xs border-t border-slate-200 pt-3"
+          >
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <p className="text-slate-800 font-semibold">
-                Danh sách mã kết nối API ({activeProviderMeta.name})
+              <p className="text-slate-800 font-semibold inline-flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-teal-700" />
+                <span>Nhập biến kết nối ({activeProviderMeta.name})</span>
               </p>
               <div className="inline-flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
-                    const envLines = activeProviderMeta.requiredEnvVars
-                      .map((k) => `${k}=`)
-                      .join('\n');
+                    const envLines = allProviderEnvKeys.map((k) => `${k}=`).join('\n');
                     void navigator.clipboard?.writeText(envLines).then(() => {
                       setCopiedEnv(true);
                       window.setTimeout(() => setCopiedEnv(false), 2000);
@@ -930,8 +1184,8 @@ export function EInvoiceView({
                   type="button"
                   onClick={() => {
                     const envLines = [
-                      `# Cau hinh ket noi ${activeProviderMeta.name}`,
-                      ...activeProviderMeta.requiredEnvVars.map((k) => `${k}=`),
+                      `# Cau hinh ket noi ${activeProviderMeta.name} (${standardLabel})`,
+                      ...allProviderEnvKeys.map((k) => `${k}=`),
                     ].join('\n');
                     downloadTextFile(
                       `einvoice-${activeProviderMeta.id}.env`,
@@ -947,29 +1201,125 @@ export function EInvoiceView({
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              {(activeProviderMeta.envStatus ??
-                activeProviderMeta.requiredEnvVars.map((key) => ({
-                  key,
-                  configured: activeProviderMeta.serverConfigured,
-                }))
-              ).map((item) => (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5"
-                >
-                  <code className="font-mono-tabular text-[11px] font-medium text-slate-800">
-                    {item.key}
-                  </code>
-                  <span
-                    className={`text-[11px] font-semibold whitespace-nowrap ${
-                      item.configured ? 'text-emerald-700' : 'text-amber-700'
-                    }`}
+            <div className="space-y-2.5">
+              {activeEnvFields.map((field) => {
+                const isVisible = Boolean(visibleSecrets[field.key]);
+                const inputType =
+                  field.isSecret && !isVisible
+                    ? 'password'
+                    : field.type === 'url'
+                      ? 'url'
+                      : 'text';
+                const statusBadge =
+                  field.source === 'ui'
+                    ? { text: 'Đã lưu trên máy', cls: 'text-emerald-700' }
+                    : field.source === 'env'
+                      ? { text: 'Từ .env / Secrets', cls: 'text-teal-700' }
+                      : field.required
+                        ? { text: 'Chưa khai báo', cls: 'text-amber-700' }
+                        : { text: 'Tuỳ chọn', cls: 'text-slate-500' };
+
+                const placeholderText =
+                  field.isSecret && field.configured && field.maskedPreview
+                    ? `Đã lưu (${field.maskedPreview}) — để trống nếu giữ nguyên`
+                    : field.placeholder;
+
+                return (
+                  <div
+                    key={field.key}
+                    className="bg-slate-50 border border-slate-200 rounded-md p-2.5 space-y-1.5"
                   >
-                    {item.configured ? 'Đã khai báo' : 'Chưa khai báo'}
-                  </span>
-                </div>
-              ))}
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`env-${field.key}`}
+                        className="text-[11px] font-semibold text-slate-800"
+                      >
+                        {field.label}
+                      </label>
+                      <span className={`text-[11px] font-semibold whitespace-nowrap ${statusBadge.cls}`}>
+                        {statusBadge.text}
+                      </span>
+                    </div>
+
+                    <div className="relative flex items-center">
+                      <input
+                        id={`env-${field.key}`}
+                        type={inputType}
+                        value={envDraft[field.key] ?? ''}
+                        onChange={(e) => {
+                          setEnvDraft((prev) => ({ ...prev, [field.key]: e.target.value }));
+                          setEnvNotice(null);
+                        }}
+                        autoComplete="off"
+                        placeholder={placeholderText}
+                        className={`w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded focus:outline-none focus:ring-2 focus:ring-teal-600 ${
+                          field.isSecret ? 'pr-8' : ''
+                        }`}
+                      />
+                      {field.isSecret && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleSecrets((prev) => ({
+                              ...prev,
+                              [field.key]: !prev[field.key],
+                            }))
+                          }
+                          aria-label={isVisible ? 'Ẩn giá trị' : 'Hiện giá trị'}
+                          className="absolute right-2 text-slate-400 hover:text-slate-700"
+                        >
+                          {isVisible ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    {field.help && <p className="text-[11px] text-slate-500">{field.help}</p>}
+                  </div>
+                );
+              })}
+            </div>
+
+            {envNotice && (
+              <p
+                className={`text-xs rounded-md px-2.5 py-2 border ${
+                  envNotice.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                {envNotice.text}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {hasSavedUiCredentials ? (
+                <button
+                  type="button"
+                  disabled={clearingEnv || savingEnv}
+                  onClick={() => void handleClearCredentials()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {clearingEnv ? 'Đang xoá...' : 'Xoá biến đã lưu'}
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Mật khẩu/Token được ẩn sau khi lưu
+                </span>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingEnv || clearingEnv}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingEnv ? 'Đang lưu...' : 'Lưu biến kết nối'}
+              </button>
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-1">
@@ -984,16 +1334,15 @@ export function EInvoiceView({
             </div>
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Để bảo mật tuyệt đối tài khoản thuế của cửa hàng, mật khẩu và API Token chỉ nhập
-              trong <strong>Secrets / tệp .env trên máy chủ</strong> (không lưu tại trình duyệt).
-              Sau khi thêm biến xong, bấm biểu tượng làm mới ở góc trên để kiểm tra lại.
+              Các biến môi trường lưu trực tiếp vào tệp cấu hình riêng trên máy chủ (không lưu
+              trong trình duyệt và tự động loại khỏi tệp sao lưu mã nguồn).
             </p>
-          </div>
+          </form>
 
           {!serverReachable && (
             <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
               Không kết nối được tới API máy chủ nội bộ. Vui lòng kiểm tra máy chủ đang chạy cổng
-              3000 để phát hành HĐĐT.
+              3000 để lưu biến kết nối và phát hành HĐĐT.
             </p>
           )}
         </div>
@@ -1156,12 +1505,12 @@ export function EInvoiceView({
                                 type="button"
                                 onClick={() =>
                                   downloadTextFile(
-                                    `${inv.id}-TT78.xml`,
+                                    `${inv.id}-TT91-2026.xml`,
                                     eInv.xmlPayload,
                                     'application/xml;charset=utf-8'
                                   )
                                 }
-                                title="Tải XML chuẩn Thông tư 78"
+                                title="Tải XML chuẩn Thông tư 91/2026/TT-BTC"
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors"
                               >
                                 <Download className="w-3.5 h-3.5" />
@@ -1247,13 +1596,13 @@ export function EInvoiceView({
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="text-xs font-semibold text-slate-700">
-                    XML chuẩn Thông tư 78 / Nghị định 123
+                    XML chuẩn {standardLabel}
                   </span>
                   <button
                     type="button"
                     onClick={() =>
                       downloadTextFile(
-                        `${inspectData.filenamePrefix}-TT78.xml`,
+                        `${inspectData.filenamePrefix}-TT91-2026.xml`,
                         inspectData.xmlPayload,
                         'application/xml;charset=utf-8'
                       )

@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { Download, Eye, Printer, Search } from 'lucide-react';
 import { Invoice, PaymentMethod } from '../types/store';
 import {
   downloadCsv,
+  formatCsvCodeCell,
   formatDateOnly,
   formatDateTime,
   formatTimeOnly,
@@ -22,8 +23,10 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
   const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | '7days' | 'month'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
 
+  const deferredSearch = useDeferredValue(search);
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     const now = new Date();
     const todayStr = now.toDateString();
     const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -49,7 +52,7 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
         inv.items.some((item) => item.name.toLowerCase().includes(q))
       );
     });
-  }, [invoices, search, methodFilter, periodFilter, statusFilter]);
+  }, [invoices, deferredSearch, methodFilter, periodFilter, statusFilter]);
 
   const completedFiltered = useMemo(
     () => filtered.filter((inv) => inv.status !== 'voided'),
@@ -73,49 +76,100 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
       'Giờ',
       'Khách hàng',
       'Thu ngân',
-      'Chi tiết mặt hàng',
-      'Số món',
+      'Mã SKU',
+      'Tên sản phẩm',
+      'ĐVT',
+      'Số lượng',
+      'Đơn giá (đ)',
+      'Thành tiền (đ)',
+      'Giảm giá đơn (đ)',
+      'Tổng thanh toán đơn (đ)',
+      'Giá vốn đơn (đ)',
+      'Lãi gộp đơn (đ)',
       'Hình thức TT',
       'Số HĐĐT',
-      'Tạm tính (đ)',
-      'Giảm giá (đ)',
-      'Tổng thanh toán (đ)',
-      'Giá vốn (đ)',
-      'Lãi gộp (đ)',
       'Trạng thái',
       'Ghi chú',
     ];
-    const rows = filtered.map((inv, idx) => {
+
+    const rows: Array<Array<string | number | boolean | null | undefined>> = [];
+    let rowIndex = 0;
+
+    for (const inv of filtered) {
       const isVoided = inv.status === 'voided';
-      const itemSummary = inv.items
-        .map((i) => `${i.name} x${i.quantity} ${i.unit}`)
-        .join(' | ');
-      const totalQty = inv.items.reduce((s, i) => s + i.quantity, 0);
-      return [
-        idx + 1,
-        inv.id,
-        formatDateOnly(inv.createdAt),
-        formatTimeOnly(inv.createdAt),
-        inv.buyerCompany || inv.customerName,
-        inv.cashierName || 'Chủ cửa hàng',
-        itemSummary || '—',
-        totalQty,
-        getPaymentMethodLabel(inv.paymentMethod),
-        inv.eInvoice
-          ? `${inv.eInvoice.provider.toUpperCase()} #${inv.eInvoice.invoiceNumber}`
-          : 'Chưa xuất',
-        inv.subtotal,
-        inv.discount,
-        inv.totalAmount,
-        inv.totalCost,
-        isVoided ? 0 : inv.totalAmount - inv.totalCost,
-        isVoided ? 'Đã huỷ' : 'Hoàn thành',
-        inv.note || '',
-      ];
-    });
+      const invDate = formatDateOnly(inv.createdAt);
+      const invTime = formatTimeOnly(inv.createdAt);
+      const customerLabel = inv.buyerCompany || inv.customerName;
+      const cashierLabel = inv.cashierName || 'Chủ cửa hàng';
+      const paymentLabel = getPaymentMethodLabel(inv.paymentMethod);
+      const eInvLabel = inv.eInvoice
+        ? `${inv.eInvoice.provider.toUpperCase()} #${inv.eInvoice.invoiceNumber}`
+        : 'Chưa xuất';
+      const statusLabel = isVoided ? 'Đã huỷ' : 'Hoàn thành';
+
+      if (inv.items.length === 0) {
+        rowIndex += 1;
+        rows.push([
+          rowIndex,
+          inv.id,
+          invDate,
+          invTime,
+          customerLabel,
+          cashierLabel,
+          '',
+          '—',
+          '',
+          0,
+          0,
+          0,
+          inv.discount,
+          inv.totalAmount,
+          inv.totalCost,
+          isVoided ? 0 : inv.totalAmount - inv.totalCost,
+          paymentLabel,
+          eInvLabel,
+          statusLabel,
+          inv.note || '',
+        ]);
+        continue;
+      }
+
+      inv.items.forEach((item, itemIdx) => {
+        rowIndex += 1;
+        const isFirst = itemIdx === 0;
+        const lineTotal = Math.round(item.sellPrice * item.quantity);
+        rows.push([
+          rowIndex,
+          inv.id,
+          invDate,
+          invTime,
+          customerLabel,
+          cashierLabel,
+          formatCsvCodeCell(item.sku),
+          item.name,
+          item.unit,
+          item.quantity,
+          item.sellPrice,
+          lineTotal,
+          isFirst ? inv.discount : '',
+          isFirst ? inv.totalAmount : '',
+          isFirst ? inv.totalCost : '',
+          isFirst ? (isVoided ? 0 : inv.totalAmount - inv.totalCost) : '',
+          paymentLabel,
+          eInvLabel,
+          statusLabel,
+          isFirst ? inv.note || '' : '',
+        ]);
+      });
+    }
+
     const completedSubtotal = completedFiltered.reduce((s, inv) => s + inv.subtotal, 0);
     const completedDiscount = completedFiltered.reduce((s, inv) => s + inv.discount, 0);
     const completedCost = completedFiltered.reduce((s, inv) => s + inv.totalCost, 0);
+    const completedQty = completedFiltered.reduce(
+      (s, inv) => s + inv.items.reduce((itemSum, i) => itemSum + i.quantity, 0),
+      0
+    );
     downloadCsv(`hoa-don-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows, {
       summaryRows: [
         [
@@ -128,12 +182,15 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
           '',
           '',
           '',
+          completedQty,
           '',
           completedSubtotal,
           completedDiscount,
           totalRevenue,
           completedCost,
           totalProfit,
+          '',
+          '',
           '',
           '',
         ],

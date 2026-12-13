@@ -88,7 +88,8 @@ export function GuideView({
           'Xử lý đơn hàng tốc độ cao cho khách lẻ và khách mua buôn với hỗ trợ đơn vị quy đổi, món ngoài danh mục và giữ đơn chờ.',
         steps: [
           'Nhấn chọn sản phẩm bên trái để thêm 1 đơn vị lẻ, hoặc nhấn nút "+ 1 Thùng / Lốc" ngay trên thẻ sản phẩm để bán nguyên kiện.',
-          'Trong giỏ hàng bên phải, bấm "Đổi Thùng / Lon" để chuyển đổi đơn vị tính trực tiếp hoặc gõ trực tiếp số lượng cần bán.',
+          'Nếu lỡ quét 1 lon/gói lẻ mà khách mua cả thùng, bấm ngay nút "Đổi sang Thùng (X Lon)" dưới tên hàng trong giỏ hàng bên phải — phần mềm tự đổi giá thùng và trừ đúng số lon khi chốt đơn.',
+          'Với sản phẩm có mã vạch vỏ thùng riêng khác mã lon lẻ, bạn có thể nhập thêm "Mã vạch thùng/lốc riêng" trong Kho hàng để quét vỏ thùng ra luôn 1 thùng.',
           'Khi khách mua đủ số lượng sỉ đã cài đặt, phần mềm tự động chuyển sang đơn giá sỉ.',
           'Với mặt hàng bán nhanh không cần lưu kho (đá viên, túi nilon, rau củ...), bấm "Món ngoài danh mục" để nhập tên và giá.',
           'Nếu khách đang chọn thêm đồ, bấm "Giữ đơn" để tạm lưu giỏ hàng và phục vụ người tiếp theo.',
@@ -104,16 +105,16 @@ export function GuideView({
         id: 'pos-qr',
         category: 'pos',
         number: '03',
-        title: 'Thanh toán Chuyển khoản & In mã QR đúng số tiền',
+        title: 'Thanh toán Chuyển khoản, mã QR & Loa thông báo nhận tiền',
         summary:
-          'Tạo mã VietQR chuẩn NAPAS tự động điền sẵn số tài khoản, đúng số tiền cần thanh toán và nội dung đơn hàng để khách quét bằng app ngân hàng.',
+          'Tạo mã VietQR chuẩn NAPAS tự động điền đúng số tiền và nội dung đơn hàng, kết hợp loa tự động phát chuông Ting-Ting và đọc to số tiền tiếng Việt.',
         steps: [
           'Ở quầy bán hàng, chọn phương thức thanh toán "Chuyển khoản". Mã VietQR đúng tổng tiền đơn hàng hiển thị ngay trên màn hình.',
-          'Nếu khách muốn quét trước khi bạn bấm chốt đơn, bấm nút "In phiếu mã QR đúng số tiền" để in riêng phiếu QR cho khách.',
-          'Khi bấm "Thanh toán & In hoá đơn kèm QR", phần mềm tự động in hoá đơn có sẵn mã VietQR đúng số tiền và mã đơn (nếu bật tự động in).',
+          'Nếu khách muốn quét trước khi bạn bấm chốt đơn, bấm nút "In phiếu QR" hoặc bấm "Đọc loa" để phát âm báo số tiền cần chuyển.',
+          'Khi bấm chốt đơn (hoặc thu nợ khách hàng), Loa thông báo tự động phát "Ting-Ting" và đọc to "Đã nhận thanh toán ... đồng" qua loa máy tính, Bluetooth hoặc Loa Wi-Fi / LAN.',
         ],
         tips: [
-          'Bạn có thể bật hoặc tắt chế độ "Tự in QR khi Chuyển khoản" trong phần Thiết bị quầy.',
+          'Bạn có thể tuỳ chỉnh câu đọc loa, tốc độ, âm lượng, chế độ "Chỉ khi chuyển khoản / Mọi đơn" và URL loa Wi-Fi rời trong mục Thiết bị quầy -> Loa nhận tiền.',
           'Số tiền trên mã QR tự động thay đổi theo giảm giá và số lượng trong giỏ hàng.',
         ],
         actionLabel: 'Mở Quầy bán hàng',
@@ -123,15 +124,15 @@ export function GuideView({
         id: 'hardware',
         category: 'hardware',
         number: '04',
-        title: 'Kết nối Máy in hoá đơn & Máy quét mã vạch / QR',
+        title: 'Kết nối Máy in nhiệt, In tem, Máy quét mã, Loa & Mạng Wi-Fi / LAN',
         summary:
-          'Hỗ trợ cả máy in nhiệt ESC/POS cắm trực tiếp (USB / Serial) lẫn máy in hệ thống Windows/Mac, cùng đầu đọc mã vạch USB, không dây và Camera.',
+          'Tương thích máy in hoá đơn K58/K80 (USB, Serial, LAN/Wi-Fi cổng 9100), máy in tem nhãn TSPL2/ESC-POS, đầu đọc mã vạch 1D/QR mọi loại, Camera USB và Loa thông báo nhận tiền.',
         steps: [
-          'Bấm nút "Thiết bị quầy" ở góc trên màn hình bán hàng (hoặc ở cuối thanh menu trái).',
-          'Phần mềm tự động quét nhận diện máy in USB/Serial đã cấp quyền, máy quét USB HID/không dây 2.4GHz và Camera thiết bị (bấm "Quét tìm thiết bị" để làm mới danh sách).',
-          'Chọn khổ giấy phù hợp với máy in của tiệm: K80 (80mm), K58 (58mm) hoặc A4/A5 (tự gợi ý khổ khi cắm máy in K58/K80).',
-          'Nếu chưa kết nối máy in nhiệt, phần mềm mặc định ở chế độ "Tự động lưu tệp PDF" — mỗi khi bấm In hoá đơn, In phiếu QR, In tem giá hoặc In thử đều tự động tải về file PDF chuẩn khổ giấy.',
-          'Với máy quét mã vạch USB / 2.4GHz: cắm vào máy tính và quét ngay (hỗ trợ cả phím Enter và Tab kết thúc mã); hoặc bấm "Quét Camera" để dùng camera thiết bị.',
+          'Bấm nút "Thiết bị quầy" ở góc trên màn hình bán hàng để cấu hình Máy in hoá đơn, Máy in tem giá, Máy quét mã, Loa nhận tiền và Mạng Wi-Fi / LAN.',
+          'Trong tab "Wi-Fi / LAN & Dò tìm": bấm "Dò tìm máy in LAN" để tự quét máy in cắm cáp mạng hoặc Wi-Fi (cổng 9100), gán thẳng làm Máy in hoá đơn hoặc Máy in tem, và quét mã QR địa chỉ IP để mở POS từ điện thoại/máy tính bảng.',
+          'Trong tab "Máy in tem giá": chọn TSPL2 (Xprinter XP-350B/365B, TSC, Godex...) hoặc ESC/POS cuộn, chọn cỡ tem (35x22, 40x30, 50x30, 58x40 mm) và bấm "In thử 1 tem mẫu".',
+          'Với máy quét mã vạch: cắm đầu đọc USB / không dây 2.4GHz / Bluetooth HID (hỗ trợ cả Enter, Tab và máy quét không tự xuống dòng), kết nối cổng Serial/COM hoặc bấm "Mở Camera" (hỗ trợ đổi Webcam USB / Camera sau).',
+          'Nếu chưa nối máy in, hệ thống tự lưu tệp PDF chuẩn khổ giấy để bạn dễ kiểm tra và in lại bất kỳ lúc nào.',
         ],
         tips: [
           'Quét lại mã QR in trên hoá đơn giấy (hoặc tệp PDF đã lưu) để mở nhanh đúng hoá đơn đó khi khách cần kiểm tra hoặc hoàn trả.',
@@ -147,13 +148,13 @@ export function GuideView({
         summary:
           'Theo dõi tồn kho, hạn sử dụng, nhập hàng từ nhà cung cấp, kiểm đếm hao hụt, in tem giá dán kệ bằng Mã vạch 1D hoặc Mã QR và xuất Excel CSV.',
         steps: [
-          'Vào "Kho hàng" · Bấm "Thêm sản phẩm" để tạo hàng mới, thiết lập giá nhập, giá bán lẻ, ngưỡng sắp hết, hạn sử dụng và tuỳ chọn Thùng/Lốc + Giá sỉ.',
-          'Khi nhập hàng mới về, bấm biểu tượng Nhập kho trên dòng sản phẩm để ghi nhận số lượng nhập, giá vốn mới, nhà cung cấp và hạn sử dụng lô hàng.',
+          'Vào "Kho hàng" · Quét trực tiếp mã vạch sản phẩm (bằng máy quét hoặc "Quét mã nhập hàng"): nếu mã SKU đã có sẵn, phần mềm tự mở ngay phiếu nhập kho kèm mã SKU sẵn có; nếu là mã mới, hệ thống điền sẵn mã SKU để bạn thêm mới nhanh.',
+          'Bấm "Thêm sản phẩm" để tạo hàng mới, thiết lập giá nhập, giá bán lẻ, ngưỡng sắp hết, hạn sử dụng và tuỳ chọn Thùng/Lốc + Giá sỉ.',
           'Khi hàng bị hư hỏng, hết hạn hoặc kiểm đếm thực tế bị lệch, bấm biểu tượng Kiểm kho để điều chỉnh tồn và lưu lại lý do.',
-          'Bấm "In tem giá kệ" -> chọn chế độ "Mã vạch (Barcode)" (chuẩn EAN-13 / Code128) hoặc "Mã QR" rồi bấm In hoặc Lưu PDF khổ A4.',
+          'Bấm "In tem giá kệ" -> chọn chế độ "Mã vạch (Barcode)" (chuẩn EAN-13) hoặc "Mã QR". Sản phẩm chưa có mã vạch/QR sẽ tự tạo mã SKU ngẫu nhiên kèm ô nhập tay giá bán (hoặc bấm "Thêm tem tự nhập") rồi In / Lưu PDF khổ A4.',
         ],
         tips: [
-          'File CSV xuất ra ở Kho hàng, Hoá đơn, Sổ nợ, Thu-Chi và Lịch sử ca được đánh STT, chia cột rõ ràng, giữ nguyên số 0 đầu mã vạch/SĐT và kèm dòng tổng cộng.',
+          'File CSV xuất ra ở Kho hàng, Hoá đơn (tách từng dòng hàng), Sổ nợ, Thu-Chi và Lịch sử ca được định dạng chuẩn Excel (UTF-16LE chia cột rõ ràng trên cả Windows Tiếng Việt và Tiếng Anh), giữ nguyên số 0 đầu mã vạch/SĐT.',
         ],
         actionLabel: 'Mở Kho hàng',
         onAction: () => onNavigate('inventory'),
@@ -221,15 +222,15 @@ export function GuideView({
         number: '09',
         title: 'Kết nối & Cấu hình Hoá đơn điện tử (MISA, Viettel, VNPT...)',
         summary:
-          'Cấu hình đầy đủ thông số cửa hàng chuẩn Thông tư 78 / Nghị định 70 (máy tính tiền hoặc có mã CQT), xem trước XML và phát hành từng đơn hoặc hàng loạt.',
+          'Cấu hình đầy đủ thông số cửa hàng chuẩn Thông tư 91/2026/TT-BTC · Nghị định 254/2026/NĐ-CP (máy tính tiền hoặc có mã CQT), nhập trực tiếp biến kết nối API, xem trước XML và phát hành từng đơn hoặc hàng loạt.',
         steps: [
           'Vào "Hoá đơn điện tử" · Chọn nhà cung cấp đang sử dụng (MISA meInvoice, Viettel S-Invoice, VNPT, BKAV, EasyInvoice, FPT hoặc Webhook tuỳ chỉnh).',
-          'Chọn Hình thức HĐĐT (Khởi tạo từ máy tính tiền 1C26MTT hoặc Có mã CQT thông thường 1C26TMT), điền Mã số thuế 10/13 số, Mẫu số, Ký hiệu, Mã cửa hàng / Quầy tính tiền, Mã CQT (nếu có), Thuế suất GTGT và Số bắt đầu.',
-          'Ở khung bên phải "Kết nối API & Bảo mật máy chủ", xem hướng dẫn lấy mã của đúng nhà cung cấp, bấm "Sao chép biến" hoặc "Tải .env mẫu" để khai báo vào Secrets / .env trên máy chủ rồi bấm "Kiểm tra kết nối".',
-          'Tại quầy Bán hàng (POS), bật tuỳ chọn "Tự động phát hành HĐĐT ngay sau khi thanh toán" hoặc tick "Khách lấy hoá đơn điện tử" — hoá đơn phát hành xong cho phép bấm "Tải XML TT78" ngay trên phiếu thu.',
+          'Chọn Hình thức HĐĐT (Khởi tạo từ máy tính tiền MTT hoặc Có mã CQT thông thường), điền Mã số thuế 10/13 số, Mẫu số, Ký hiệu, Mã cửa hàng / Quầy tính tiền, Mã CQT (nếu có), Thuế suất GTGT và Số bắt đầu.',
+          'Ở khung bên phải "Kết nối API & Biến môi trường máy chủ", nhập trực tiếp các biến kết nối (AppID, Token, Username, Password, URL...) rồi bấm "Lưu biến kết nối" và "Kiểm tra kết nối".',
+          'Tại quầy Bán hàng (POS), bật tuỳ chọn "Tự động phát hành HĐĐT ngay sau khi thanh toán" hoặc tick "Khách lấy hoá đơn điện tử" — hoá đơn phát hành xong cho phép bấm "Tải XML TT91" ngay trên phiếu thu.',
         ],
         tips: [
-          'Để bảo vệ tài khoản phát hành hoá đơn, khoá API và mật khẩu kết nối được bảo mật trong Secrets / .env trên máy chủ, không lưu tại trình duyệt. Phần mềm vẫn xuất XML/JSON chuẩn TT78 ngay cả khi chưa bật API trực tiếp.',
+          'Các biến môi trường bạn nhập được lưu riêng trên máy chủ (ẩn các trường mật khẩu sau khi lưu, không lưu trong bộ nhớ trình duyệt). Phần mềm vẫn xuất XML/JSON chuẩn TT91/2026 ngay cả khi chưa bật API trực tiếp.',
         ],
         actionLabel: 'Mở Hoá đơn điện tử',
         onAction: () => onNavigate('einvoice'),

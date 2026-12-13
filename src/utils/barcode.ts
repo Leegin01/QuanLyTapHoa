@@ -172,9 +172,18 @@ export function encodeBarcode(rawValue: string): EncodedBarcode {
   };
 }
 
+export function normalizeScannedCode(rawValue: string): string {
+  // Strip STX/ETX/control chars and common AIM symbology prefixes (]C1, ]E0, ]E4, ]Q1, ]d2, ]I1)
+  return rawValue
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .replace(/^\](?:C1|E0|E4|Q1|d2|I1)/i, '')
+    .trim();
+}
+
 export function doesSkuMatchScan(sku: string, rawScan: string): boolean {
-  const a = sku.trim().toLowerCase();
-  const b = rawScan.trim().toLowerCase();
+  const a = normalizeScannedCode(sku).toLowerCase();
+  const b = normalizeScannedCode(rawScan).toLowerCase();
   if (!a || !b) return false;
   if (a === b) return true;
 
@@ -193,16 +202,87 @@ export function doesSkuMatchScan(sku: string, rawScan: string): boolean {
   return false;
 }
 
-export function findProductByScannedCode<T extends { sku: string }>(
+export interface ScannedProductMatch<T> {
+  product: T;
+  unitMode: 'unit' | 'pack';
+}
+
+export function findProductMatchByScannedCode<
+  T extends {
+    sku: string;
+    packSku?: string;
+    packUnit?: string;
+    packSize?: number;
+  },
+>(products: T[], rawScan: string): ScannedProductMatch<T> | undefined {
+  const normalized = normalizeScannedCode(rawScan);
+  const clean = normalized.toLowerCase();
+  if (!clean) return undefined;
+
+  const hasPack = (p: T) =>
+    Boolean(p.packUnit) && typeof p.packSize === 'number' && p.packSize > 1;
+
+  const exactPack = products.find(
+    (p) => p.packSku && normalizeScannedCode(p.packSku).toLowerCase() === clean
+  );
+  if (exactPack) {
+    return { product: exactPack, unitMode: hasPack(exactPack) ? 'pack' : 'unit' };
+  }
+
+  const exactUnit = products.find(
+    (p) => normalizeScannedCode(p.sku).toLowerCase() === clean
+  );
+  if (exactUnit) {
+    return { product: exactUnit, unitMode: 'unit' };
+  }
+
+  const fuzzyPack = products.find(
+    (p) => p.packSku && doesSkuMatchScan(p.packSku, normalized)
+  );
+  if (fuzzyPack) {
+    return { product: fuzzyPack, unitMode: hasPack(fuzzyPack) ? 'pack' : 'unit' };
+  }
+
+  const fuzzyUnit = products.find((p) => doesSkuMatchScan(p.sku, normalized));
+  if (fuzzyUnit) {
+    return { product: fuzzyUnit, unitMode: 'unit' };
+  }
+
+  return undefined;
+}
+
+export function findProductByScannedCode<T extends { sku: string; packSku?: string }>(
   products: T[],
   rawScan: string
 ): T | undefined {
-  const clean = rawScan.trim().toLowerCase();
-  if (!clean) return undefined;
-  return (
-    products.find((p) => p.sku.trim().toLowerCase() === clean) ??
-    products.find((p) => doesSkuMatchScan(p.sku, rawScan))
-  );
+  return findProductMatchByScannedCode(products, rawScan)?.product;
+}
+
+export function isMissingOrInternalSku(sku: string | undefined | null): boolean {
+  const clean = (sku ?? '').trim();
+  if (!clean) return true;
+  // Auto-generated internal IDs from product sanitization (e.g. p-171..., custom-...) are not real barcodes
+  if (/^(p|custom)-[\w-]+$/i.test(clean)) return true;
+  return false;
+}
+
+export function generateRandomEan13Sku(existingCodes?: Iterable<string>): string {
+  const taken = new Set<string>();
+  if (existingCodes) {
+    for (const c of existingCodes) {
+      if (c) taken.add(c.trim().toLowerCase());
+    }
+  }
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const body = String(Math.floor(100000000 + Math.random() * 900000000));
+    const first12 = `893${body}`;
+    const ean13 = `${first12}${computeEan13CheckDigit(first12)}`;
+    if (!taken.has(ean13.toLowerCase())) {
+      return ean13;
+    }
+  }
+  const fallback12 = `893${String(Date.now()).slice(-9).padStart(9, '0')}`;
+  return `${fallback12}${computeEan13CheckDigit(fallback12)}`;
 }
 
 export function drawBarcodeOnCanvas(

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import {
   Banknote,
   Download,
@@ -44,6 +44,11 @@ interface CreditLedgerViewProps {
     paymentMethod?: 'cash' | 'transfer'
   ) => void;
   onPrintTransferQr: (params: { amount: number; reference: string }) => void;
+  onPaymentCollected?: (params: {
+    amount: number;
+    paymentMethod: 'cash' | 'transfer';
+    customerName: string;
+  }) => void;
 }
 
 export function CreditLedgerView({
@@ -56,6 +61,7 @@ export function CreditLedgerView({
   onAddManualDebtCharge,
   onRecordDebtPayment,
   onPrintTransferQr,
+  onPaymentCollected,
 }: CreditLedgerViewProps) {
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'owing' | 'settled'>('all');
@@ -88,8 +94,10 @@ export function CreditLedgerView({
     [customers]
   );
 
+  const deferredSearch = useDeferredValue(search);
+
   const filteredCustomers = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return customers.filter((c) => {
       if (filterStatus === 'owing' && c.balance <= 0) return false;
       if (filterStatus === 'settled' && c.balance > 0) return false;
@@ -100,7 +108,7 @@ export function CreditLedgerView({
         c.address.toLowerCase().includes(q)
       );
     });
-  }, [customers, search, filterStatus]);
+  }, [customers, deferredSearch, filterStatus]);
 
   const openAddModal = () => {
     setEditingCustomer(null);
@@ -151,7 +159,13 @@ export function CreditLedgerView({
       );
       return;
     }
-    onRecordDebtPayment(payingCustomer.id, Math.round(amount), payNote, payMethod);
+    const collectedAmount = Math.round(amount);
+    onRecordDebtPayment(payingCustomer.id, collectedAmount, payNote, payMethod);
+    onPaymentCollected?.({
+      amount: collectedAmount,
+      paymentMethod: payMethod,
+      customerName: payingCustomer.name,
+    });
     setPayError('');
     setPayingCustomer(null);
     setPayAmount('');

@@ -113,7 +113,10 @@ export function formatCsvCodeCell(value: string | undefined | null): string {
   return clean;
 }
 
-function sanitizeCsvCell(val: string | number | boolean | null | undefined): string {
+function sanitizeCsvCell(
+  val: string | number | boolean | null | undefined,
+  delimiter: ',' | '\t' = '\t'
+): string {
   if (val === null || val === undefined) return '';
   if (typeof val === 'number') {
     return Number.isFinite(val) ? String(val) : '';
@@ -122,14 +125,23 @@ function sanitizeCsvCell(val: string | number | boolean | null | undefined): str
     return val ? 'Có' : 'Không';
   }
   let text = String(val).replace(/[\r\n\t]+/g, ' ').trim();
-  // Preserve intentional Excel text literal formula (="...") created by formatCsvCodeCell
-  const isExcelCodeFormula = /^="[^"]*"$/.test(text);
+  // Preserve intentional Excel text literal formula (="...") unquoted so Excel evaluates it
+  // instead of displaying literal quotes/formula text.
+  if (/^="[^"]*"$/.test(text)) {
+    return text;
+  }
   // Prevent CSV formula injection in spreadsheet apps for untrusted user text
-  if (!isExcelCodeFormula && /^[=+\-@]/.test(text)) {
+  if (/^[=+\-@]/.test(text)) {
     const isNegativeNumber = /^-\d+(\.\d+)?$/.test(text);
     if (!isNegativeNumber) {
       text = `'${text}`;
     }
+  }
+  if (delimiter === '\t') {
+    if (text.includes('"')) {
+      return `"${text.replace(/"/g, '""')}"`;
+    }
+    return text;
   }
   if (/[",;]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
@@ -137,22 +149,36 @@ function sanitizeCsvCell(val: string | number | boolean | null | undefined): str
   return text;
 }
 
+function encodeUtf16LeWithBom(text: string): Uint8Array<ArrayBuffer> {
+  const buffer = new ArrayBuffer(2 + text.length * 2);
+  const view = new DataView(buffer);
+  view.setUint16(0, 0xfeff, true);
+  for (let i = 0; i < text.length; i += 1) {
+    view.setUint16(2 + i * 2, text.charCodeAt(i), true);
+  }
+  return new Uint8Array(buffer);
+}
+
 export function buildCsvContent(
   headers: string[],
   rows: Array<Array<string | number | boolean | null | undefined>>,
-  options?: { summaryRows?: Array<Array<string | number | boolean | null | undefined>> }
+  options?: {
+    summaryRows?: Array<Array<string | number | boolean | null | undefined>>;
+    delimiter?: ',' | '\t';
+  }
 ): string {
-  const lines: string[] = [headers.map(sanitizeCsvCell).join(',')];
+  const delimiter = options?.delimiter ?? '\t';
+  const lines: string[] = [headers.map((h) => sanitizeCsvCell(h, delimiter)).join(delimiter)];
   for (const row of rows) {
-    lines.push(row.map(sanitizeCsvCell).join(','));
+    lines.push(row.map((cell) => sanitizeCsvCell(cell, delimiter)).join(delimiter));
   }
   if (options?.summaryRows && options.summaryRows.length > 0) {
     lines.push('');
     for (const sRow of options.summaryRows) {
-      lines.push(sRow.map(sanitizeCsvCell).join(','));
+      lines.push(sRow.map((cell) => sanitizeCsvCell(cell, delimiter)).join(delimiter));
     }
   }
-  return `\uFEFF${lines.join('\r\n')}\r\n`;
+  return `${lines.join('\r\n')}\r\n`;
 }
 
 export function downloadCsv(
@@ -161,8 +187,11 @@ export function downloadCsv(
   rows: Array<Array<string | number | boolean | null | undefined>>,
   options?: { summaryRows?: Array<Array<string | number | boolean | null | undefined>> }
 ) {
-  const csv = buildCsvContent(headers, rows, options);
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  // UTF-16LE with BOM + Tab delimiter opens with crisp, separated columns in Microsoft Excel
+  // across both Vietnamese (;) and US (,) Windows locales, while preserving all Vietnamese diacritics.
+  const csv = buildCsvContent(headers, rows, { ...options, delimiter: '\t' });
+  const bytes = encodeUtf16LeWithBom(csv);
+  const blob = new Blob([bytes], { type: 'text/csv;charset=utf-16le;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

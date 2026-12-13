@@ -5,19 +5,35 @@ import { fileURLToPath } from 'node:url';
 import {
   type EInvoiceIssueRequest,
   type EInvoiceProviderId,
+  CURRENT_TAX_STANDARD_LABEL,
   PROVIDERS,
   buildProviderPayload,
-  buildTT78Xml,
+  buildTT91Xml,
+  clearProviderCredentials,
   dispatchToProvider,
   getProviderEnvStatus,
   getProviderMeta,
+  initEInvoiceEnvStore,
   isProviderConfigured,
+  saveProviderCredentials,
+  testProviderConnection,
 } from './server/einvoice.ts';
 import {
   applyGitHubUpdate,
   checkGitHubUpdate,
   pushSourceToGitHub,
 } from './server/githubUpdate.ts';
+import {
+  clearSpeakerSecret,
+  dispatchSpeakerWebhook,
+  getNetworkSummary,
+  hasSpeakerSecret,
+  initHardwareSecretStore,
+  saveSpeakerSecret,
+  scanLanPrinters,
+  sendRawToLanPrinter,
+  testLanPrinterConnection,
+} from './server/hardware.ts';
 import { createProjectSourceZip } from './server/sourceZip.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -89,6 +105,8 @@ function validateIssueBody(body: unknown): EInvoiceIssueRequest {
         ? String(Math.floor(b.startingNumber))
         : '';
 
+  const yearShort = String(new Date().getFullYear()).slice(-2);
+
   return {
     provider: b.provider,
     issuanceMode,
@@ -113,8 +131,8 @@ function validateIssueBody(body: unknown): EInvoiceIssueRequest {
       typeof b.invoiceSeries === 'string' && b.invoiceSeries.trim()
         ? b.invoiceSeries.trim()
         : issuanceMode === 'cash_register'
-          ? '1C26MTT'
-          : '1C26TMT',
+          ? `1C${yearShort}MTT`
+          : `1C${yearShort}TMT`,
     vatRate,
     priceIncludesVat,
     paymentMethodLabel:
@@ -138,6 +156,11 @@ export interface StartServerOptions {
 }
 
 export async function startServer(options: StartServerOptions = {}) {
+  const projectRoot = process.env.APP_ROOT_DIR || __dirname;
+  const dataDir = process.env.APP_DATA_DIR || projectRoot;
+  initEInvoiceEnvStore(dataDir);
+  initHardwareSecretStore(dataDir);
+
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use(
@@ -161,40 +184,97 @@ export async function startServer(options: StartServerOptions = {}) {
       serverConfigured: isProviderConfigured(p.id),
       envStatus: getProviderEnvStatus(p.id),
     }));
-    res.json({ providers: list });
+    res.json({
+      standard: CURRENT_TAX_STANDARD_LABEL,
+      providers: list,
+    });
   });
 
-  app.post('/api/einvoice/test-connection', (req, res) => {
-    const body = req.body as Record<string, unknown> | undefined;
-    if (!body || !isValidProvider(body.provider)) {
-      res.status(400).json({ ok: false, message: 'Nhà cung cấp không hợp lệ.' });
-      return;
-    }
-    const taxCode = typeof body.sellerTaxCode === 'string' ? body.sellerTaxCode.trim() : '';
-    if (!/^\d{10}(-\d{3})?$/.test(taxCode)) {
+  app.post('/api/einvoice/credentials', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (!isValidProvider(body.provider)) {
+        res.status(400).json({ ok: false, message: 'Nhà cung cấp hoá đơn điện tử không hợp lệ.' });
+        return;
+      }
+      const credentials = body.credentials;
+      if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
+        res.status(400).json({ ok: false, message: 'Thiếu dữ liệu biến môi trường cần lưu.' });
+        return;
+      }
+      const clearKeys = Array.isArray(body.clearKeys)
+        ? body.clearKeys.filter((k): k is string => typeof k === 'string')
+        : [];
+      const saved = saveProviderCredentials(
+        body.provider,
+        credentials as Record<string, unknown>,
+        clearKeys
+      );
+      const meta = getProviderMeta(body.provider)!;
+      res.json({
+        ok: true,
+        standard: CURRENT_TAX_STANDARD_LABEL,
+        ...saved,
+        message: saved.serverConfigured
+          ? `Đã lưu biến kết nối ${meta.name} vào máy chủ. Sẵn sàng phát hành trực tiếp theo ${CURRENT_TAX_STANDARD_LABEL}.`
+          : `Đã lưu thông tin ${meta.name}. Vui lòng bổ sung các biến bắt buộc còn thiếu để kích hoạt truyền API trực tiếp.`,
+      });
+    } catch (err) {
       res.status(400).json({
         ok: false,
-        message: 'Mã số thuế phải gồm 10 hoặc 13 chữ số trước khi kiểm tra kết nối.',
+        message: err instanceof Error ? err.message : 'Không thể lưu biến kết nối hoá đơn điện tử.',
       });
-      return;
     }
+  });
 
-    const meta = getProviderMeta(body.provider)!;
-    const configured = isProviderConfigured(body.provider);
-    const envStatus = getProviderEnvStatus(body.provider);
-    const missingVars = envStatus.filter((e) => !e.configured).map((e) => e.key);
-    res.json({
-      ok: true,
-      mode: configured ? 'live' : 'xml',
-      provider: meta.id,
-      providerName: meta.name,
-      serverConfigured: configured,
-      envStatus,
-      missingVars,
-      message: configured
-        ? `Máy chủ đã kết nối trực tiếp tới cổng ${meta.name} cho MST ${taxCode}.`
-        : `Đã xác nhận cấu hình xuất hoá đơn chuẩn Thông tư 78 (${meta.name}) cho MST ${taxCode}. Thiếu biến API (${missingVars.join(', ')}) nên hệ thống đang tạo tệp XML/JSON chuẩn TT78; thêm các biến này vào Secrets / .env để truyền trực tiếp.`,
-    });
+  app.delete('/api/einvoice/credentials/:provider', (req, res) => {
+    try {
+      const providerParam = req.params.provider;
+      if (!isValidProvider(providerParam)) {
+        res.status(400).json({ ok: false, message: 'Nhà cung cấp hoá đơn điện tử không hợp lệ.' });
+        return;
+      }
+      const cleared = clearProviderCredentials(providerParam);
+      const meta = getProviderMeta(providerParam)!;
+      res.json({
+        ok: true,
+        standard: CURRENT_TAX_STANDARD_LABEL,
+        ...cleared,
+        message: `Đã xoá các biến kết nối đã lưu trong hệ thống cho ${meta.name}.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể xoá biến kết nối hoá đơn điện tử.',
+      });
+    }
+  });
+
+  app.post('/api/einvoice/test-connection', async (req, res) => {
+    try {
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || !isValidProvider(body.provider)) {
+        res.status(400).json({ ok: false, message: 'Nhà cung cấp không hợp lệ.' });
+        return;
+      }
+      const taxCode = typeof body.sellerTaxCode === 'string' ? body.sellerTaxCode.trim() : '';
+      if (!/^\d{10}(-\d{3})?$/.test(taxCode)) {
+        res.status(400).json({
+          ok: false,
+          message: 'Mã số thuế phải gồm 10 hoặc 13 chữ số trước khi kiểm tra kết nối.',
+        });
+        return;
+      }
+
+      const verifyNetwork = body.verifyNetwork !== false;
+      const result = await testProviderConnection(body.provider, taxCode, verifyNetwork);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể kiểm tra kết nối cổng hoá đơn.',
+      });
+    }
   });
 
   app.post('/api/einvoice/preview', (req, res) => {
@@ -206,8 +286,9 @@ export async function startServer(options: StartServerOptions = {}) {
         '0000001';
       res.json({
         ok: true,
+        standard: CURRENT_TAX_STANDARD_LABEL,
         invoiceNumber: previewNumber,
-        xmlPayload: buildTT78Xml(validated, previewNumber),
+        xmlPayload: buildTT91Xml(validated, previewNumber),
         providerPayload: buildProviderPayload(validated, previewNumber),
       });
     } catch (err) {
@@ -229,6 +310,7 @@ export async function startServer(options: StartServerOptions = {}) {
       const result = await dispatchToProvider(validated, invoiceNumber);
       res.json({
         ok: true,
+        standard: CURRENT_TAX_STANDARD_LABEL,
         provider: validated.provider,
         issuanceMode: validated.issuanceMode,
         templateCode: validated.templateCode,
@@ -243,8 +325,6 @@ export async function startServer(options: StartServerOptions = {}) {
       });
     }
   });
-
-  const projectRoot = process.env.APP_ROOT_DIR || __dirname;
 
   app.post('/api/system/github-check', async (req, res) => {
     try {
@@ -319,6 +399,133 @@ export async function startServer(options: StartServerOptions = {}) {
     }
   });
 
+  app.get('/api/hardware/network', (req, res) => {
+    try {
+      const hostHeader = req.headers.host || '';
+      const portFromHeader = Number(hostHeader.split(':')[1]);
+      const activePort =
+        Number.isInteger(portFromHeader) && portFromHeader > 0
+          ? portFromHeader
+          : options.port ?? Number(process.env.PORT || 3000);
+      res.json({
+        ok: true,
+        ...getNetworkSummary(activePort),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể đọc thông tin mạng LAN / Wi-Fi.',
+      });
+    }
+  });
+
+  app.post('/api/hardware/lan-scan', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const subnetPrefix = typeof body.subnetPrefix === 'string' ? body.subnetPrefix : undefined;
+      const port = body.port !== undefined ? Number(body.port) : 9100;
+      const result = await scanLanPrinters(subnetPrefix, port);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể dò tìm máy in LAN / Wi-Fi.',
+      });
+    }
+  });
+
+  app.post('/api/hardware/lan-test', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await testLanPrinterConnection(body.host, body.port ?? 9100);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể kiểm tra máy in mạng.',
+      });
+    }
+  });
+
+  app.post('/api/hardware/lan-print', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await sendRawToLanPrinter({
+        host: body.host,
+        port: body.port ?? 9100,
+        dataBase64: body.dataBase64,
+      });
+      res.json({
+        ...result,
+        message: `Đã gửi lệnh in (${result.bytesSent} bytes) tới máy in ${result.host}:${result.port}.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gửi lệnh in qua LAN / Wi-Fi thất bại.',
+      });
+    }
+  });
+
+  app.get('/api/hardware/speaker-config', (_req, res) => {
+    res.json({
+      ok: true,
+      hasToken: hasSpeakerSecret(),
+    });
+  });
+
+  app.post('/api/hardware/speaker-config', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (typeof body.token !== 'string' || !body.token.trim()) {
+        res.status(400).json({ ok: false, message: 'Vui lòng nhập Token xác thực loa thông báo.' });
+        return;
+      }
+      saveSpeakerSecret(body.token);
+      res.json({
+        ok: true,
+        hasToken: hasSpeakerSecret(),
+        message: 'Đã lưu Token xác thực loa Wi-Fi / Webhook an toàn trên máy chủ.',
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể lưu Token loa thông báo.',
+      });
+    }
+  });
+
+  app.delete('/api/hardware/speaker-config', (_req, res) => {
+    const hasToken = clearSpeakerSecret();
+    res.json({
+      ok: true,
+      hasToken,
+      message: 'Đã xoá Token xác thực loa thông báo đã lưu trên máy chủ.',
+    });
+  });
+
+  app.post('/api/hardware/speaker-notify', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await dispatchSpeakerWebhook({
+        url: body.url,
+        method: body.method,
+        amount: Number(body.amount || 0),
+        amountWords: typeof body.amountWords === 'string' ? body.amountWords : '',
+        message: typeof body.message === 'string' ? body.message : '',
+        reference: typeof body.reference === 'string' ? body.reference : '',
+        paymentMethod: typeof body.paymentMethod === 'string' ? body.paymentMethod : 'transfer',
+        storeName: typeof body.storeName === 'string' ? body.storeName : '',
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể phát thông báo qua loa Wi-Fi / LAN.',
+      });
+    }
+  });
+
   app.get('/api/system/source-zip', (_req, res) => {
     try {
       const zipBuffer = createProjectSourceZip(projectRoot);
@@ -349,7 +556,7 @@ export async function startServer(options: StartServerOptions = {}) {
     process.env.APP_DIST_DIR ||
     path.join(__dirname, 'dist');
 
-  let useStatic = isProductionLike;
+  let useStatic = isProductionLike && fs.existsSync(distDir);
   if (!useStatic) {
     try {
       const { createServer: createViteServer } = await import('vite');

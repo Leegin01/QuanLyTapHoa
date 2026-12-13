@@ -139,7 +139,12 @@ export function StaffShiftView({
 
   const shiftBoundaryTime = useMemo(() => {
     if (activeShift) return new Date(activeShift.checkInAt).getTime();
-    if (shiftClosings.length > 0) return new Date(shiftClosings[0].closedAt).getTime();
+    if (shiftClosings.length > 0) {
+      return shiftClosings.reduce((latestMs, s) => {
+        const ms = s.closedAt ? new Date(s.closedAt).getTime() : 0;
+        return Number.isFinite(ms) && ms > latestMs ? ms : latestMs;
+      }, 0);
+    }
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     return todayStart.getTime();

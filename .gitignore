@@ -7,5 +7,9 @@ release/
 .env.local
 .env.*.local
 *.pfx
+*.enc
 *.log
+*.tmp
+.einvoice-credentials.json
+.hardware-secrets.json
 .DS_Store

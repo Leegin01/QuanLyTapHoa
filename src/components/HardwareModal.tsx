@@ -1,17 +1,48 @@
-import { Camera, Download, Printer, RefreshCw, ScanBarcode, Usb, Volume2, X } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  Download,
+  Globe,
+  Play,
+  Printer,
+  RefreshCw,
+  ScanBarcode,
+  Speaker,
+  Tag,
+  Trash2,
+  Usb,
+  Volume2,
+  Wifi,
+  X,
+} from 'lucide-react';
 import {
   DetectedHardwareInventory,
+  DiscoveredLanPrinterInfo,
   HardwareSettings,
+  NetworkInterfaceInfo,
   NoPrinterFallbackMode,
 } from '../hooks/useHardwareDevices';
 import { StoreSettings } from '../types/store';
 import {
+  EscPosEncoding,
+  LabelPaperSize,
+  LabelPrinterMode,
+  LabelProtocol,
+  PrinterConnectionMode,
   ReceiptPaperSize,
   isWebSerialSupported,
   isWebUsbSupported,
 } from '../utils/escposPrinter';
 import { formatDateTime } from '../utils/format';
+import {
+  SpeakerChimeStyle,
+  SpeakerTriggerMode,
+  formatSpeakerAnnouncement,
+} from '../utils/paymentSpeaker';
 import { QrCodeSvg } from './QrCodeSvg';
+
+type HardwareTab = 'receipt' | 'label' | 'scanner' | 'speaker' | 'network';
 
 interface HardwareModalProps {
   isOpen: boolean;
@@ -19,21 +50,42 @@ interface HardwareModalProps {
   hardware: HardwareSettings;
   printerLabel: string;
   printerConnected: boolean;
+  labelPrinterLabel: string;
+  labelPrinterConnected: boolean;
   serialScannerConnected: boolean;
   lastScannedCode: string;
   statusMsg: string;
   detected: DetectedHardwareInventory;
+  networkInfo: {
+    hostname: string;
+    interfaces: NetworkInterfaceInfo[];
+  };
+  lanPrinters: DiscoveredLanPrinterInfo[];
+  lanScanning: boolean;
+  speakerHasToken: boolean;
+  lastSpeakerNotice: string;
   settings: StoreSettings;
   onUpdateHardware: (patch: Partial<HardwareSettings>) => void;
   onScanDevices: () => void;
+  onScanLanNetwork: (subnetPrefix?: string, port?: number) => void;
+  onTestLanPrinter: (host: string, port?: number) => Promise<boolean>;
+  onActivateLanReceiptPrinter: (host: string, port?: number) => Promise<boolean>;
+  onActivateLanLabelPrinter: (host: string, port?: number) => Promise<boolean>;
   onConnectSerialPrinter: () => void;
   onConnectUsbPrinter: () => void;
   onDisconnectPrinter: () => void;
+  onConnectLabelUsbPrinter: () => void;
+  onConnectLabelSerialPrinter: () => void;
+  onDisconnectLabelPrinter: () => void;
   onPrintTest: () => void;
+  onPrintLabelTest: () => void;
   onSaveTestPdf: () => void;
   onConnectSerialScanner: () => void;
   onDisconnectSerialScanner: () => void;
   onOpenCameraScanner: () => void;
+  onSaveSpeakerToken: (token: string) => Promise<boolean>;
+  onClearSpeakerToken: () => void;
+  onTestSpeaker: () => void;
 }
 
 export function HardwareModal({
@@ -42,26 +94,71 @@ export function HardwareModal({
   hardware,
   printerLabel,
   printerConnected,
+  labelPrinterLabel,
+  labelPrinterConnected,
   serialScannerConnected,
   lastScannedCode,
   statusMsg,
   detected,
+  networkInfo,
+  lanPrinters,
+  lanScanning,
+  speakerHasToken,
+  lastSpeakerNotice,
   settings,
   onUpdateHardware,
   onScanDevices,
+  onScanLanNetwork,
+  onTestLanPrinter,
+  onActivateLanReceiptPrinter,
+  onActivateLanLabelPrinter,
   onConnectSerialPrinter,
   onConnectUsbPrinter,
   onDisconnectPrinter,
+  onConnectLabelUsbPrinter,
+  onConnectLabelSerialPrinter,
+  onDisconnectLabelPrinter,
   onPrintTest,
+  onPrintLabelTest,
   onSaveTestPdf,
   onConnectSerialScanner,
   onDisconnectSerialScanner,
   onOpenCameraScanner,
+  onSaveSpeakerToken,
+  onClearSpeakerToken,
+  onTestSpeaker,
 }: HardwareModalProps) {
+  const [activeTab, setActiveTab] = useState<HardwareTab>('receipt');
+  const [subnetInput, setSubnetInput] = useState<string>('');
+  const [tokenInput, setTokenInput] = useState<string>('');
+  const [savingToken, setSavingToken] = useState<boolean>(false);
+
   if (!isOpen) return null;
 
   const webUsbOk = isWebUsbSupported();
   const webSerialOk = isWebSerialSupported();
+  const primaryLanIface =
+    networkInfo.interfaces.find((i) => i.isPrivateLan) ?? networkInfo.interfaces[0];
+  const speakerPreview = formatSpeakerAnnouncement({
+    template: hardware.speakerTemplate,
+    amount: 125000,
+    storeName: settings.storeName,
+    paymentMethod: 'transfer',
+    reference: 'HD-DEMO',
+  });
+
+  const handleSaveToken = async () => {
+    if (!tokenInput.trim()) return;
+    setSavingToken(true);
+    try {
+      const ok = await onSaveSpeakerToken(tokenInput);
+      if (ok) {
+        setTokenInput('');
+      }
+    } finally {
+      setSavingToken(false);
+    }
+  };
 
   return (
     <div
@@ -70,12 +167,12 @@ export function HardwareModal({
       aria-modal="true"
       aria-label="Cấu hình thiết bị quầy thu ngân"
     >
-      <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-lg overflow-hidden max-h-[90vh] flex flex-col">
+      <div className="w-full max-w-3xl bg-white border border-slate-200 rounded-lg overflow-hidden max-h-[90vh] flex flex-col">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
           <div className="flex items-center gap-2">
             <Printer className="w-4 h-4 text-teal-700" />
             <h3 className="text-sm font-semibold text-slate-900">
-              Kết nối Máy in hoá đơn &amp; Máy quét mã vạch
+              Thiết bị quầy: Máy in nhiệt, In tem, Quét mã, Loa &amp; Mạng LAN/Wi-Fi
             </h3>
           </div>
           <button
@@ -88,120 +185,176 @@ export function HardwareModal({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-6">
-          {/* Auto-detected Hardware Inventory Strip */}
-          <section className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h4 className="text-xs font-semibold text-slate-900">
-                  Nhận diện tự động thiết bị kết nối
-                </h4>
-                <p className="text-[11px] text-slate-500">
-                  Tự động nhận diện máy in USB/Serial đã cấp quyền, máy quét USB HID/2.4GHz và Camera
-                </p>
-              </div>
+        {/* Navigation Tabs */}
+        <div className="px-5 pt-2.5 border-b border-slate-200 bg-white flex items-center gap-1.5 overflow-x-auto shrink-0">
+          {(
+            [
+              { id: 'receipt', label: 'Máy in hoá đơn', icon: Printer },
+              { id: 'label', label: 'Máy in tem giá', icon: Tag },
+              { id: 'scanner', label: 'Máy quét mã & QR', icon: ScanBarcode },
+              { id: 'speaker', label: 'Loa nhận tiền', icon: Speaker },
+              { id: 'network', label: 'Wi-Fi / LAN & Dò tìm', icon: Wifi },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                disabled={detected.scanning}
-                onClick={onScanDevices}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded hover:bg-teal-50 disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${detected.scanning ? 'animate-spin' : ''}`} />
-                {detected.scanning ? 'Đang quét...' : 'Quét tìm thiết bị'}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-              <div className="bg-white border border-slate-200 rounded p-2.5 space-y-1">
-                <p className="font-semibold text-slate-700">Máy in &amp; Cổng kết nối</p>
-                {detected.usbDevices.length === 0 && detected.serialPorts.length === 0 ? (
-                  <p className="text-slate-500">
-                    Chưa có máy in USB/Serial ghép đôi trực tiếp (tự động lưu PDF hoặc in hệ thống).
-                  </p>
-                ) : (
-                  <ul className="space-y-1">
-                    {detected.usbDevices.map((d, i) => (
-                      <li key={`usb-${i}`} className="text-slate-700 font-mono-tabular truncate">
-                        · USB: {d.name} ({d.vendorLabel})
-                        {d.active ? ' · Đang kết nối' : ''}
-                      </li>
-                    ))}
-                    {detected.serialPorts.map((p, i) => (
-                      <li key={`ser-${i}`} className="text-slate-700 font-mono-tabular truncate">
-                        · {p.label}
-                        {p.active ? ' · Đang kết nối' : ''}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded p-2.5 space-y-1">
-                <p className="font-semibold text-slate-700">Máy quét mã &amp; Camera</p>
-                <p className="text-teal-800 truncate">{detected.hidDeviceSummary}</p>
-                <p className="text-slate-600 truncate">
-                  Camera:{' '}
-                  {detected.cameras.length > 0
-                    ? `${detected.cameras.length} thiết bị (${detected.cameras[0].label})`
-                    : 'Sẵn sàng khi cấp quyền trình duyệt'}
-                </p>
-              </div>
-            </div>
-          </section>
-          {/* Printer Section */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <div>
-                <h4 className="text-sm font-semibold text-slate-900">1. Máy in hoá đơn</h4>
-                <p className="text-xs text-slate-500">
-                  Hỗ trợ máy in hệ thống (LAN / Wi-Fi / USB Driver) và máy in nhiệt ESC/POS trực tiếp
-                </p>
-              </div>
-              <span
-                className={`text-xs font-medium ${
-                  printerConnected ? 'text-emerald-700' : 'text-slate-600'
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+                  active
+                    ? 'border-teal-700 text-teal-800 bg-teal-50/50'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
-                {printerLabel}
-              </span>
-            </div>
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Khổ giấy in
-                </label>
-                <select
-                  value={hardware.paperSize}
-                  onChange={(e) =>
-                    onUpdateHardware({ paperSize: e.target.value as ReceiptPaperSize })
-                  }
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+        <div className="p-5 overflow-y-auto space-y-5 flex-1">
+          {/* TAB 1: THERMAL RECEIPT PRINTER */}
+          {activeTab === 'receipt' && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2 gap-2 flex-wrap">
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Máy in hoá đơn nhiệt (K58 / K80 / A4)
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Hỗ trợ kết nối USB ESC/POS, Serial/COM, LAN/Wi-Fi (TCP cổng 9100), hoặc Driver Windows
+                  </p>
+                </div>
+                <span
+                  className={`text-xs font-semibold ${
+                    printerConnected ? 'text-emerald-700' : 'text-slate-600'
+                  }`}
                 >
-                  <option value="80mm">Khổ K80 (80mm)</option>
-                  <option value="58mm">Khổ K58 (58mm)</option>
-                  <option value="a4">Khổ A4 / A5</option>
-                </select>
+                  {printerLabel}
+                </span>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Tốc độ Baud (Serial)
-                </label>
-                <select
-                  value={hardware.baudRate}
-                  onChange={(e) => onUpdateHardware({ baudRate: Number(e.target.value) })}
-                  className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
-                >
-                  <option value={9600}>9600 bps</option>
-                  <option value={19200}>19200 bps</option>
-                  <option value={38400}>38400 bps</option>
-                  <option value={115200}>115200 bps</option>
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Chế độ kết nối
+                  </label>
+                  <select
+                    value={hardware.printerMode}
+                    onChange={(e) =>
+                      onUpdateHardware({ printerMode: e.target.value as PrinterConnectionMode })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="system">Mặc định (Driver Windows / PDF)</option>
+                    <option value="lan">Mạng LAN / Wi-Fi (IP:9100)</option>
+                    <option value="usb">USB trực tiếp (ESC/POS)</option>
+                    <option value="serial">Cổng Serial / COM</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Khổ giấy hoá đơn
+                  </label>
+                  <select
+                    value={hardware.paperSize}
+                    onChange={(e) =>
+                      onUpdateHardware({ paperSize: e.target.value as ReceiptPaperSize })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="80mm">Khổ K80 (80mm)</option>
+                    <option value="58mm">Khổ K58 (58mm)</option>
+                    <option value="a4">Khổ A4 / A5</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Bảng mã chữ máy in nhiệt
+                  </label>
+                  <select
+                    value={hardware.escposEncoding}
+                    onChange={(e) =>
+                      onUpdateHardware({ escposEncoding: e.target.value as EscPosEncoding })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="ascii">Không dấu chuẩn (Tương thích 100%)</option>
+                    <option value="utf8">UTF-8 Có dấu (Máy đời mới)</option>
+                  </select>
+                </div>
               </div>
 
-              <div className="flex flex-col justify-end gap-1.5">
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              {/* LAN/Wi-Fi IP config */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5">
+                    <Wifi className="w-3.5 h-3.5 text-teal-700" />
+                    <span className="text-xs font-semibold text-slate-800">
+                      Kết nối máy in nhiệt qua LAN / Wi-Fi (Raw TCP 9100)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('network')}
+                    className="text-[11px] font-medium text-teal-700 hover:underline"
+                  >
+                    Mở công cụ dò IP máy in LAN →
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={hardware.lanHost}
+                    onChange={(e) => onUpdateHardware({ lanHost: e.target.value })}
+                    placeholder="IP máy in (VD: 192.168.1.200)"
+                    className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={hardware.lanPort}
+                    onChange={(e) =>
+                      onUpdateHardware({ lanPort: Number(e.target.value) || 9100 })
+                    }
+                    placeholder="9100"
+                    className="w-24 px-2.5 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onTestLanPrinter(hardware.lanHost, hardware.lanPort || 9100)
+                    }
+                    disabled={!hardware.lanHost.trim()}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-45"
+                  >
+                    Kiểm tra IP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onActivateLanReceiptPrinter(
+                        hardware.lanHost,
+                        hardware.lanPort || 9100
+                      )
+                    }
+                    disabled={!hardware.lanHost.trim()}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-45"
+                  >
+                    Dùng máy in LAN này
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={hardware.autoPrintTransferQr}
@@ -210,9 +363,10 @@ export function HardwareModal({
                     }
                     className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
                   />
-                  <span>Tự in QR khi Chuyển khoản</span>
+                  <span>Tự in phiếu QR khi chọn Chuyển khoản</span>
                 </label>
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+
+                <label className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={hardware.autoPrintOnCheckout}
@@ -221,16 +375,43 @@ export function HardwareModal({
                     }
                     className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
                   />
-                  <span>Tự in mọi hoá đơn</span>
+                  <span>Tự động in ngay sau khi thanh toán</span>
                 </label>
+
+                <label className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hardware.openCashDrawer}
+                    onChange={(e) =>
+                      onUpdateHardware({ openCashDrawer: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>Tự bật két thu ngân (RJ11) khi thu tiền mặt</span>
+                </label>
+
+                <div className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-md">
+                  <span className="text-xs font-medium text-slate-700">Tốc độ Baud Serial</span>
+                  <select
+                    value={hardware.baudRate}
+                    onChange={(e) => onUpdateHardware({ baudRate: Number(e.target.value) })}
+                    className="px-2 py-1 text-xs font-mono-tabular bg-white border border-slate-200 rounded focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value={9600}>9600 bps</option>
+                    <option value={19200}>19200 bps</option>
+                    <option value={38400}>38400 bps</option>
+                    <option value={115200}>115200 bps</option>
+                  </select>
+                </div>
               </div>
-              <div className="sm:col-span-3 p-3 bg-slate-50 border border-slate-200 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-800">
-                    Khi không có máy in nhiệt kết nối
+                    Chế độ dự phòng khi không kết nối trực tiếp
                   </label>
                   <p className="text-[11px] text-slate-500">
-                    Tự động xuất &amp; tải tệp PDF hoặc mở cửa sổ in hệ thống (máy in LAN / Wi-Fi)
+                    Lưu PDF tự động hoặc mở hộp thoại in Windows/LAN Driver
                   </p>
                 </div>
                 <select
@@ -246,151 +427,724 @@ export function HardwareModal({
                   <option value="browser">Mở hộp thoại in hệ thống</option>
                 </select>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onConnectUsbPrinter}
-                disabled={!webUsbOk}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
-              >
-                <Usb className="w-3.5 h-3.5" />
-                Kết nối USB ESC/POS
-              </button>
-              <button
-                type="button"
-                onClick={onConnectSerialPrinter}
-                disabled={!webSerialOk}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Kết nối Serial / COM
-              </button>
-              {printerConnected && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={onDisconnectPrinter}
-                  className="px-3 py-2 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
+                  onClick={onConnectUsbPrinter}
+                  disabled={!webUsbOk}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
                 >
-                  Ngắt kết nối nhiệt
-                </button>
-              )}
-              <div className="flex items-center gap-2 ml-auto">
-                <button
-                  type="button"
-                  onClick={onSaveTestPdf}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Lưu PDF thử
+                  <Usb className="w-3.5 h-3.5" />
+                  Kết nối USB ESC/POS
                 </button>
                 <button
                   type="button"
-                  onClick={onPrintTest}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 whitespace-nowrap"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  In thử
-                </button>
-              </div>
-            </div>
-            {(!webUsbOk || !webSerialOk) && (
-              <p className="text-[11px] text-slate-500">
-                Lưu ý: Kết nối máy in nhiệt trực tiếp qua USB ESC/POS hoặc Serial chỉ khả dụng trên
-                Chrome / Microsoft Edge máy tính. Khi chưa có máy in, hệ thống mặc định tự động lưu
-                tệp PDF mỗi khi bạn bấm In.
-              </p>
-            )}
-          </section>
-
-          {/* Barcode Scanner Section */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <div>
-                <h4 className="text-sm font-semibold text-slate-900">
-                  2. Máy quét mã vạch &amp; Mã QR
-                </h4>
-                <p className="text-xs text-slate-500">
-                  Cắm đầu đọc mã vạch USB / không dây 2.4GHz để quét ngay cả khi chưa bấm vào ô tìm
-                  kiếm
-                </p>
-              </div>
-              {lastScannedCode && (
-                <span className="text-xs font-mono-tabular text-teal-700">
-                  Mã gần nhất: {lastScannedCode}
-                </span>
-              )}
-            </div>
-
-            <div className="space-y-2.5">
-              <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
-                <span className="flex items-center gap-2.5 text-xs text-slate-800 font-medium">
-                  <ScanBarcode className="w-4 h-4 text-teal-700 shrink-0" />
-                  <span>
-                    Nhận diện máy quét USB HID / Bluetooth HID toàn màn hình bán hàng
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={hardware.hidScannerEnabled}
-                  onChange={(e) => onUpdateHardware({ hidScannerEnabled: e.target.checked })}
-                  className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
-                <span className="flex items-center gap-2.5 text-xs text-slate-800 font-medium">
-                  <Volume2 className="w-4 h-4 text-teal-700 shrink-0" />
-                  <span>Phát âm báo &ldquo;tít&rdquo; khi quét thành công</span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={hardware.beepEnabled}
-                  onChange={(e) => onUpdateHardware({ beepEnabled: e.target.checked })}
-                  className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-                />
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onOpenCameraScanner}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
-              >
-                <Camera className="w-3.5 h-3.5 text-teal-700" />
-                Quét bằng Camera thiết bị
-              </button>
-
-              {serialScannerConnected ? (
-                <button
-                  type="button"
-                  onClick={onDisconnectSerialScanner}
-                  className="px-3 py-2 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
-                >
-                  Ngắt máy quét Serial
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onConnectSerialScanner}
+                  onClick={onConnectSerialPrinter}
                   disabled={!webSerialOk}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
                 >
-                  <ScanBarcode className="w-3.5 h-3.5" />
-                  Kết nối máy quét cổng Serial / COM
+                  <Printer className="w-3.5 h-3.5" />
+                  Kết nối Serial / COM
                 </button>
-              )}
-            </div>
-            {!webSerialOk && (
-              <p className="text-[11px] text-slate-500">
-                Đầu đọc mã vạch USB / không dây 2.4GHz dạng bàn phím (HID) và nút &ldquo;Quét bằng
-                Camera thiết bị&rdquo; hoạt động trên mọi trình duyệt. Chỉ cổng Serial/COM yêu cầu
-                Chrome / Edge máy tính.
-              </p>
-            )}
-          </section>
+                {printerConnected && (
+                  <button
+                    type="button"
+                    onClick={onDisconnectPrinter}
+                    className="px-3 py-2 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
+                  >
+                    Ngắt kết nối nhiệt
+                  </button>
+                )}
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={onSaveTestPdf}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Lưu PDF thử
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onPrintTest}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 whitespace-nowrap"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    In thử hoá đơn
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* TAB 2: BARCODE & PRICE LABEL PRINTER */}
+          {activeTab === 'label' && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2 gap-2 flex-wrap">
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Máy in tem nhãn &amp; tem giá sản phẩm (TSPL / ESC-POS / PDF A4)
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Tương thích Xprinter XP-350B / 365B / 420B, TSC, Godex, HPRT và in cuộn giấy nhiệt K58/K80
+                  </p>
+                </div>
+                <span
+                  className={`text-xs font-semibold ${
+                    labelPrinterConnected ? 'text-emerald-700' : 'text-slate-600'
+                  }`}
+                >
+                  {labelPrinterLabel}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Chế độ in tem
+                  </label>
+                  <select
+                    value={hardware.labelMode}
+                    onChange={(e) =>
+                      onUpdateHardware({ labelMode: e.target.value as LabelPrinterMode })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="pdf">Xuất tệp PDF A4 / A5 (Chuẩn)</option>
+                    <option value="system">Hộp thoại in hệ thống (Driver)</option>
+                    <option value="lan">Máy in tem LAN / Wi-Fi (IP:9100)</option>
+                    <option value="usb">Máy in tem USB trực tiếp</option>
+                    <option value="serial">Máy in tem Serial / COM</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Giao thức lệnh in tem
+                  </label>
+                  <select
+                    value={hardware.labelProtocol}
+                    onChange={(e) =>
+                      onUpdateHardware({ labelProtocol: e.target.value as LabelProtocol })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="tspl">TSPL2 (Xprinter 350B/365B, TSC, Godex)</option>
+                    <option value="escpos">ESC/POS (In tem trên giấy cuộn K58/K80)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Kích thước con tem (TSPL)
+                  </label>
+                  <select
+                    value={hardware.labelSize}
+                    onChange={(e) =>
+                      onUpdateHardware({ labelSize: e.target.value as LabelPaperSize })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="35x22">35 x 22 mm (Tem siêu thị nhỏ)</option>
+                    <option value="40x30">40 x 30 mm (Phổ biến nhất)</option>
+                    <option value="50x30">50 x 30 mm (Tem ngang rộng)</option>
+                    <option value="58x40">58 x 40 mm (Tem lớn / Mã QR)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                <div className="flex items-center gap-1.5">
+                  <Wifi className="w-3.5 h-3.5 text-teal-700" />
+                  <span className="text-xs font-semibold text-slate-800">
+                    Địa chỉ IP máy in tem qua LAN / Wi-Fi (cổng 9100)
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={hardware.labelLanHost}
+                    onChange={(e) => onUpdateHardware({ labelLanHost: e.target.value })}
+                    placeholder="IP máy in tem (VD: 192.168.1.201)"
+                    className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={hardware.labelLanPort}
+                    onChange={(e) =>
+                      onUpdateHardware({ labelLanPort: Number(e.target.value) || 9100 })
+                    }
+                    placeholder="9100"
+                    className="w-24 px-2.5 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onActivateLanLabelPrinter(
+                        hardware.labelLanHost,
+                        hardware.labelLanPort || 9100
+                      )
+                    }
+                    disabled={!hardware.labelLanHost.trim()}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-45"
+                  >
+                    Kiểm tra &amp; Lưu IP in tem
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onConnectLabelUsbPrinter}
+                  disabled={!webUsbOk}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45"
+                >
+                  <Usb className="w-3.5 h-3.5" />
+                  Kết nối máy in tem USB
+                </button>
+                <button
+                  type="button"
+                  onClick={onConnectLabelSerialPrinter}
+                  disabled={!webSerialOk}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45"
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  Kết nối máy in tem Serial
+                </button>
+                {labelPrinterConnected && (
+                  <button
+                    type="button"
+                    onClick={onDisconnectLabelPrinter}
+                    className="px-3 py-2 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
+                  >
+                    Ngắt máy in tem
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onPrintLabelTest}
+                  className="ml-auto inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800"
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  In thử 1 tem mẫu
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* TAB 3: BARCODE & QR SCANNERS */}
+          {activeTab === 'scanner' && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2 gap-2 flex-wrap">
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Máy quét mã vạch 1D &amp; Mã QR 2D (Có dây, 2.4GHz, Bluetooth, Serial, Camera)
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Tự động lọc ký tự điều khiển / tiền tố AIM và tương thích cả đầu đọc không gửi phím Enter
+                  </p>
+                </div>
+                {lastScannedCode && (
+                  <span className="text-xs font-mono-tabular text-teal-700">
+                    Mã gần nhất: {lastScannedCode}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-2.5">
+                <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
+                  <span className="flex items-center gap-2.5 text-xs text-slate-800 font-medium">
+                    <ScanBarcode className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span>
+                      Nhận diện máy quét USB HID / Không dây 2.4GHz / Bluetooth toàn màn hình
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hardware.hidScannerEnabled}
+                    onChange={(e) => onUpdateHardware({ hidScannerEnabled: e.target.checked })}
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
+                  <span className="flex items-center gap-2.5 text-xs text-slate-800 font-medium">
+                    <ScanBarcode className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span>
+                      Tự chốt mã sau chuỗi quét nhanh (Hỗ trợ máy quét không cấu hình Enter/Tab cuối dòng)
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hardware.hidAutoBurstFlush}
+                    onChange={(e) => onUpdateHardware({ hidAutoBurstFlush: e.target.checked })}
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
+                  <span className="flex items-center gap-2.5 text-xs text-slate-800 font-medium">
+                    <Volume2 className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span>Phát âm báo &ldquo;tít&rdquo; khi quét thành công</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hardware.beepEnabled}
+                    onChange={(e) => onUpdateHardware({ beepEnabled: e.target.checked })}
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onOpenCameraScanner}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5 text-teal-700" />
+                  Mở Camera quét mã (Hỗ trợ chọn Webcam USB)
+                </button>
+
+                {serialScannerConnected ? (
+                  <button
+                    type="button"
+                    onClick={onDisconnectSerialScanner}
+                    className="px-3 py-2 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
+                  >
+                    Ngắt máy quét Serial
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onConnectSerialScanner}
+                    disabled={!webSerialOk}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    Kết nối máy quét cổng Serial / COM
+                  </button>
+                )}
+              </div>
+
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs space-y-1">
+                <p className="font-semibold text-slate-800">Trạng thái đầu đọc &amp; Camera</p>
+                <p className="text-teal-800">{detected.hidDeviceSummary}</p>
+                <p className="text-slate-600">
+                  Camera khả dụng:{' '}
+                  {detected.cameras.length > 0
+                    ? detected.cameras.map((c) => c.label).join(' · ')
+                    : 'Sẵn sàng khi cấp quyền trình duyệt'}
+                </p>
+              </div>
+            </section>
+          )}
+
+          {/* TAB 4: PAYMENT-RECEIVED VOICE SPEAKER */}
+          {activeTab === 'speaker' && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2 gap-2 flex-wrap">
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Loa thông báo nhận tiền (Loa máy tính / Bluetooth / Wi-Fi LAN)
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Tự động phát chuông &ldquo;Ting-Ting&rdquo; + đọc to số tiền tiếng Việt ngay khi thu tiền hoặc thu nợ
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-teal-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hardware.speakerEnabled}
+                    onChange={(e) => onUpdateHardware({ speakerEnabled: e.target.checked })}
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>Bật loa thông báo</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Khi nào phát loa?
+                  </label>
+                  <select
+                    value={hardware.speakerMode}
+                    onChange={(e) =>
+                      onUpdateHardware({ speakerMode: e.target.value as SpeakerTriggerMode })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="transfer_only">Chỉ khi khách Chuyển khoản / Thu nợ CK</option>
+                    <option value="all">Mọi đơn đã thanh toán (Tiền mặt &amp; Chuyển khoản)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Âm báo chuông đầu câu
+                  </label>
+                  <select
+                    value={hardware.speakerChimeStyle}
+                    onChange={(e) =>
+                      onUpdateHardware({
+                        speakerChimeStyle: e.target.value as SpeakerChimeStyle,
+                      })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="tingting">Ting-Ting thanh toán (Khuyên dùng)</option>
+                    <option value="bell">Chuông ngân ba nốt</option>
+                    <option value="chime">Âm thanh nhẹ nhàng</option>
+                    <option value="none">Không chuông (Chỉ đọc chữ)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Âm lượng ({Math.round(hardware.speakerVolume * 100)}%)
+                  </label>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={1}
+                    step={0.1}
+                    value={hardware.speakerVolume}
+                    onChange={(e) =>
+                      onUpdateHardware({ speakerVolume: Number(e.target.value) })
+                    }
+                    className="w-full accent-teal-700"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Tốc độ giọng đọc ({hardware.speakerRate.toFixed(1)}x)
+                  </label>
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={1.3}
+                    step={0.1}
+                    value={hardware.speakerRate}
+                    onChange={(e) =>
+                      onUpdateHardware({ speakerRate: Number(e.target.value) })
+                    }
+                    className="w-full accent-teal-700"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-700">
+                    Mẫu câu thông báo (hỗ trợ: {'{amountWords}'}, {'{amount}'}, {'{store}'}, {'{method}'})
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hardware.speakerVoiceEnabled}
+                      onChange={(e) =>
+                        onUpdateHardware({ speakerVoiceEnabled: e.target.checked })
+                      }
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700"
+                    />
+                    <span>Đọc giọng tiếng Việt</span>
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  value={hardware.speakerTemplate}
+                  onChange={(e) => onUpdateHardware({ speakerTemplate: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-3 py-1.5">
+                  Đọc thử ví dụ (125.000 đ): <strong className="text-teal-800">&ldquo;{speakerPreview}&rdquo;</strong>
+                </p>
+              </div>
+
+              {/* Optional Wi-Fi / LAN Smart Speaker Webhook */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-800 block">
+                      Gửi đồng thời ra Loa Wi-Fi / Loa LAN rời (Webhook / Home Assistant / ESP32)
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Hỗ trợ IP nội bộ http://192.168.x.x/... hoặc dịch vụ https:// bên ngoài
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={hardware.speakerWebhookEnabled}
+                    onChange={(e) =>
+                      onUpdateHardware({ speakerWebhookEnabled: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                </label>
+
+                {hardware.speakerWebhookEnabled && (
+                  <div className="space-y-2.5 pt-1 border-t border-slate-200">
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={hardware.speakerWebhookMethod}
+                        onChange={(e) =>
+                          onUpdateHardware({
+                            speakerWebhookMethod: e.target.value === 'GET' ? 'GET' : 'POST',
+                          })
+                        }
+                        className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      >
+                        <option value="POST">POST JSON</option>
+                        <option value="GET">GET Query</option>
+                      </select>
+                      <input
+                        type="url"
+                        value={hardware.speakerWebhookUrl}
+                        onChange={(e) =>
+                          onUpdateHardware({ speakerWebhookUrl: e.target.value })
+                        }
+                        placeholder="http://192.168.1.210/speak hoặc https://..."
+                        className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                        placeholder={
+                          speakerHasToken
+                            ? 'Token xác thực đã lưu trên máy chủ (nhập mới nếu cần đổi)'
+                            : 'Bearer Token bảo mật loa (tuỳ chọn — lưu tại máy chủ)'
+                        }
+                        className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingToken || !tokenInput.trim()}
+                        onClick={() => void handleSaveToken()}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-slate-800 rounded-md hover:bg-slate-900 disabled:opacity-45"
+                      >
+                        {savingToken ? 'Đang lưu...' : 'Lưu Token'}
+                      </button>
+                      {speakerHasToken && (
+                        <button
+                          type="button"
+                          onClick={onClearSpeakerToken}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Xoá Token
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs text-slate-500">
+                  {lastSpeakerNotice
+                    ? `Vừa phát: "${lastSpeakerNotice}"`
+                    : 'Dùng loa máy tính, loa Bluetooth hoặc loa Wi-Fi gắn tại quầy'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onTestSpeaker}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Phát loa thử 100.000 đ
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* TAB 5: WI-FI / LAN NETWORK & AUTO-DISCOVERY */}
+          {activeTab === 'network' && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2 gap-2 flex-wrap">
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Kết nối Wi-Fi / Mạng LAN &amp; Dò tìm thiết bị
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Truy cập POS từ điện thoại/máy tính bảng chung Wi-Fi và dò IP máy in cổng 9100 tự động
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={detected.scanning}
+                  onClick={onScanDevices}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded hover:bg-teal-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${detected.scanning ? 'animate-spin' : ''}`} />
+                  Quét USB / Serial / Camera
+                </button>
+              </div>
+
+              {/* Access from Mobile/Tablet on same Wi-Fi */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="space-y-1.5 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                    <Globe className="w-3.5 h-3.5 text-teal-700" />
+                    <span>
+                      Địa chỉ Wi-Fi / LAN của máy chủ ({networkInfo.hostname || 'POS Server'})
+                    </span>
+                  </div>
+                  {networkInfo.interfaces.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      Chưa phát hiện card mạng LAN/Wi-Fi nội bộ hoặc đang chạy chế độ chỉ nội máy.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {networkInfo.interfaces.map((iface) => (
+                        <li
+                          key={`${iface.name}-${iface.ip}`}
+                          className="text-xs font-mono-tabular text-slate-700 flex items-center gap-2"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="font-semibold">{iface.accessUrl}</span>
+                          <span className="text-[11px] font-sans text-slate-500">
+                            ({iface.kind === 'wifi' ? 'Wi-Fi' : iface.kind === 'ethernet' ? 'Cáp LAN' : iface.name})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Mở ứng dụng chế độ máy chủ trên Windows để điện thoại/tablet chung Wi-Fi quét QR đăng nhập bán hàng.
+                  </p>
+                </div>
+
+                {primaryLanIface && (
+                  <div className="bg-white p-2 border border-slate-200 rounded-md shrink-0 text-center">
+                    <QrCodeSvg
+                      value={primaryLanIface.accessUrl}
+                      size={88}
+                      label="QR truy cập LAN/Wi-Fi"
+                    />
+                    <span className="block text-[10px] font-mono-tabular text-slate-500 mt-1">
+                      {primaryLanIface.ip}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* LAN Printer Discovery */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      Dò tìm máy in nhiệt / máy in tem trong mạng LAN &amp; Wi-Fi (cổng 9100)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Để trống dải mạng để tự quét theo lớp mạng hiện tại (VD: 192.168.1)
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={subnetInput}
+                    onChange={(e) => setSubnetInput(e.target.value)}
+                    placeholder={
+                      primaryLanIface?.subnetPrefix
+                        ? `Mặc định: ${primaryLanIface.subnetPrefix}`
+                        : 'Dải mạng (VD: 192.168.1)'
+                    }
+                    className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <button
+                    type="button"
+                    disabled={lanScanning}
+                    onClick={() => void onScanLanNetwork(subnetInput || undefined, 9100)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    <Wifi className={`w-3.5 h-3.5 ${lanScanning ? 'animate-pulse' : ''}`} />
+                    {lanScanning ? 'Đang dò 254 IP...' : 'Dò tìm máy in LAN'}
+                  </button>
+                </div>
+
+                {lanPrinters.length > 0 && (
+                  <div className="space-y-1.5">
+                    {lanPrinters.map((p) => (
+                      <div
+                        key={`${p.host}:${p.port}`}
+                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-slate-200 rounded"
+                      >
+                        <div className="text-xs font-mono-tabular text-slate-800">
+                          <strong>
+                            {p.host}:{p.port}
+                          </strong>{' '}
+                          <span className="text-emerald-700">({p.latencyMs} ms)</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void onActivateLanReceiptPrinter(p.host, p.port)}
+                            className="px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100"
+                          >
+                            Gán làm Máy in hoá đơn
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onActivateLanLabelPrinter(p.host, p.port)}
+                            className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded hover:bg-slate-200"
+                          >
+                            Gán làm Máy in tem
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* USB & Serial detected list */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="bg-slate-50 border border-slate-200 rounded p-3 space-y-1">
+                  <p className="font-semibold text-slate-700">Thiết bị USB / Serial đã cấp quyền</p>
+                  {detected.usbDevices.length === 0 && detected.serialPorts.length === 0 ? (
+                    <p className="text-slate-500">Chưa có thiết bị USB/Serial nào được ghép đôi trực tiếp.</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {detected.usbDevices.map((d, i) => (
+                        <li key={`usb-${i}`} className="text-slate-700 font-mono-tabular truncate">
+                          · USB: {d.name} ({d.vendorLabel})
+                          {d.active ? ' · Đang kết nối' : ''}
+                        </li>
+                      ))}
+                      {detected.serialPorts.map((p, i) => (
+                        <li key={`ser-${i}`} className="text-slate-700 font-mono-tabular truncate">
+                          · {p.label}
+                          {p.active ? ' · Đang kết nối' : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded p-3 space-y-1">
+                  <p className="font-semibold text-slate-700">Camera &amp; Máy quét</p>
+                  <p className="text-teal-800 truncate">{detected.hidDeviceSummary}</p>
+                  <p className="text-slate-600 truncate">
+                    Camera:{' '}
+                    {detected.cameras.length > 0
+                      ? `${detected.cameras.length} thiết bị (${detected.cameras[0].label})`
+                      : 'Chưa cấp quyền camera'}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
 
           {statusMsg && (
             <p className="text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md px-3 py-2">

@@ -15,14 +15,23 @@ const EXCLUDED_FILES = new Set([
   '.env',
   '.env.local',
   '.env.production',
+  '.einvoice-credentials.json',
+  '.hardware-secrets.json',
   '.DS_Store',
 ]);
 
 function shouldExcludeFile(relPath: string, name: string): boolean {
   if (EXCLUDED_FILES.has(name)) return true;
+  if (name.startsWith('.einvoice-credentials.json')) return true;
+  if (name.startsWith('.hardware-secrets.json')) return true;
   if (name.startsWith('.env.') && name !== '.env.example') return true;
   const lower = name.toLowerCase();
-  if (lower.endsWith('.pfx') || lower.endsWith('.key') || lower.endsWith('.pem')) {
+  if (
+    lower.endsWith('.pfx') ||
+    lower.endsWith('.key') ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.enc')
+  ) {
     return true;
   }
   if (relPath.startsWith('node_modules/')) return true;

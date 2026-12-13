@@ -203,6 +203,12 @@ export function ReceiptModal({
                 </span>
               </>
             )}
+            {invoice.buyerAddress && (
+              <>
+                <span className="text-slate-500">Địa chỉ người mua</span>
+                <span className="text-right text-slate-700">{invoice.buyerAddress}</span>
+              </>
+            )}
             <span className="text-slate-500">Thanh toán</span>
             <span className="text-right font-medium text-slate-900">
               {getPaymentMethodLabel(invoice.paymentMethod)}
@@ -403,7 +409,7 @@ export function ReceiptModal({
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
-                      a.download = `${invoice.id}-TT78.xml`;
+                      a.download = `${invoice.id}-TT91-2026.xml`;
                       document.body.appendChild(a);
                       a.click();
                       document.body.removeChild(a);
@@ -412,7 +418,7 @@ export function ReceiptModal({
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Tải XML TT78
+                    Tải XML TT91
                   </button>
                 )}
                 <button

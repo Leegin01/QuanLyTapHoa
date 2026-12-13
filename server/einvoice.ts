@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export type EInvoiceProviderId =
   | 'misa'
   | 'viettel'
@@ -7,6 +10,16 @@ export type EInvoiceProviderId =
   | 'fpt'
   | 'custom';
 
+export interface EInvoiceEnvFieldMeta {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'url';
+  required: boolean;
+  isSecret: boolean;
+  placeholder: string;
+  help?: string;
+}
+
 export interface ProviderMeta {
   id: EInvoiceProviderId;
   name: string;
@@ -15,6 +28,8 @@ export interface ProviderMeta {
   standard: string;
   defaultEndpoint: string;
   requiredEnvVars: string[];
+  optionalEnvVars: string[];
+  envFields: EInvoiceEnvFieldMeta[];
   notes: string;
 }
 
@@ -52,34 +67,74 @@ export interface EInvoiceIssueRequest {
   items: EInvoiceLineInput[];
 }
 
+export const CURRENT_TAX_STANDARD_LABEL = 'Thông tư 91/2026/TT-BTC · NĐ 254/2026/NĐ-CP';
+
 export const PROVIDERS: ProviderMeta[] = [
   {
     id: 'misa',
     name: 'MISA meInvoice',
     vendor: 'Công ty Cổ phần MISA',
     protocol: 'REST JSON API v3',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: CURRENT_TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://api.meinvoice.vn/api/v3/itg/invoicepublishing',
     requiredEnvVars: ['MISA_APP_ID', 'MISA_ACCESS_TOKEN'],
-    notes: 'Hỗ trợ ký số HSM / USB Token qua cổng MISA meInvoice.',
+    optionalEnvVars: [],
+    envFields: [
+      {
+        key: 'MISA_APP_ID',
+        label: 'AppID kết nối (MISA_APP_ID)',
+        type: 'text',
+        required: true,
+        isSecret: false,
+        placeholder: 'VD: 8f2d1c40-xxxx-xxxx-xxxx',
+      },
+      {
+        key: 'MISA_ACCESS_TOKEN',
+        label: 'Access Token bảo mật (MISA_ACCESS_TOKEN)',
+        type: 'password',
+        required: true,
+        isSecret: true,
+        placeholder: 'Dán Access Token từ meInvoice.vn',
+      },
+    ],
+    notes: 'Hỗ trợ ký số HSM / USB Token và hoá đơn khởi tạo từ máy tính tiền qua cổng MISA meInvoice.',
   },
   {
     id: 'viettel',
     name: 'Viettel S-Invoice',
     vendor: 'Tập đoàn Viettel',
     protocol: 'REST JSON API v2',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: CURRENT_TAX_STANDARD_LABEL,
     defaultEndpoint:
       'https://api-vinvoice.viettel.vn/services/einvoiceapplication/api/InvoiceAPI/InvoiceWS/createInvoice',
     requiredEnvVars: ['VIETTEL_USERNAME', 'VIETTEL_PASSWORD'],
-    notes: 'Kết nối trực tiếp S-Invoice, hỗ trợ tạo và phát hành hoá đơn khởi tạo từ máy tính tiền.',
+    optionalEnvVars: [],
+    envFields: [
+      {
+        key: 'VIETTEL_USERNAME',
+        label: 'Tài khoản API (VIETTEL_USERNAME)',
+        type: 'text',
+        required: true,
+        isSecret: false,
+        placeholder: 'VD: 0312345678',
+      },
+      {
+        key: 'VIETTEL_PASSWORD',
+        label: 'Mật khẩu API (VIETTEL_PASSWORD)',
+        type: 'password',
+        required: true,
+        isSecret: true,
+        placeholder: 'Mật khẩu người dùng API S-Invoice',
+      },
+    ],
+    notes: 'Kết nối trực tiếp S-Invoice, hỗ trợ tạo và phát hành hoá đơn điện tử khởi tạo từ máy tính tiền.',
   },
   {
     id: 'vnpt',
     name: 'VNPT E-Invoice',
     vendor: 'Tập đoàn VNPT',
     protocol: 'SOAP / XML ImportAndPublish',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: CURRENT_TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://<donvi>.vnpt-invoice.com.vn/PublishService.asmx',
     requiredEnvVars: [
       'VNPT_SERVICE_URL',
@@ -88,61 +143,319 @@ export const PROVIDERS: ProviderMeta[] = [
       'VNPT_USERNAME',
       'VNPT_PASSWORD',
     ],
-    notes: 'Chuẩn hoá dữ liệu XML theo định dạng PublishService của VNPT.',
+    optionalEnvVars: [],
+    envFields: [
+      {
+        key: 'VNPT_SERVICE_URL',
+        label: 'URL PublishService (VNPT_SERVICE_URL)',
+        type: 'url',
+        required: true,
+        isSecret: false,
+        placeholder: 'https://<donvi>.vnpt-invoice.com.vn/PublishService.asmx',
+      },
+      {
+        key: 'VNPT_ACCOUNT',
+        label: 'Account tích hợp (VNPT_ACCOUNT)',
+        type: 'text',
+        required: true,
+        isSecret: false,
+        placeholder: 'Tài khoản Account do VNPT cấp',
+      },
+      {
+        key: 'VNPT_AC_PASS',
+        label: 'Mật khẩu Account (VNPT_AC_PASS)',
+        type: 'password',
+        required: true,
+        isSecret: true,
+        placeholder: 'Mật khẩu ACpass',
+      },
+      {
+        key: 'VNPT_USERNAME',
+        label: 'Username phát hành (VNPT_USERNAME)',
+        type: 'text',
+        required: true,
+        isSecret: false,
+        placeholder: 'Tài khoản ServiceRole phát hành',
+      },
+      {
+        key: 'VNPT_PASSWORD',
+        label: 'Password phát hành (VNPT_PASSWORD)',
+        type: 'password',
+        required: true,
+        isSecret: true,
+        placeholder: 'Mật khẩu ServiceRole',
+      },
+    ],
+    notes: 'Chuẩn hoá dữ liệu XML theo định dạng PublishService của VNPT và thông tư mới.',
   },
   {
     id: 'bkav',
     name: 'BKAV eHoadon',
     vendor: 'Tập đoàn Công nghệ BKAV',
     protocol: 'Partner REST / ExecCommand',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: CURRENT_TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://ws.ehoadon.vn/WSPublic/ExecCommand',
     requiredEnvVars: ['BKAV_PARTNER_GUID', 'BKAV_PARTNER_TOKEN'],
-    notes: 'Tương thích lệnh CmdType 100 (tạo mới & phát hành hoá đơn điện tử).',
+    optionalEnvVars: [],
+    envFields: [
+      {
+        key: 'BKAV_PARTNER_GUID',
+        label: 'Partner GUID (BKAV_PARTNER_GUID)',
+        type: 'text',
+        required: true,
+        isSecret: false,
+        placeholder: 'Mã PartnerGUID do BKAV cấp',
+      },
+      {
+        key: 'BKAV_PARTNER_TOKEN',
+        label: 'Partner Token (BKAV_PARTNER_TOKEN)',
+        type: 'password',
+        required: true,
+        isSecret: true,
+        placeholder: 'Mã PartnerToken bảo mật',
+      },
+    ],
+    notes: 'Tương thích lệnh CmdType 100 (tạo mới & phát hành hoá đơn điện tử máy tính tiền / có mã).',
   },
   {
     id: 'easyinvoice',
     name: 'EasyInvoice',
     vendor: 'Softdreams',
     protocol: 'REST JSON / XML',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: CURRENT_TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://api.easyinvoice.vn/api/publish/importAndIssueInvoice',
     requiredEnvVars: ['EASYINVOICE_USERNAME', 'EASYINVOICE_PASSWORD'],
-    notes: 'Phù hợp hộ kinh doanh và cửa hàng bán lẻ phát hành hoá đơn từ máy tính tiền.',
+    optionalEnvVars: ['EASYINVOICE_API_URL'],
+    envFields: [
+      {
+        key: 'EASYINVOICE_USERNAME',
+        label: 'Username API (EASYINVOICE_USERNAME)',
+        type: 'text',
+        required: true,
+        isSecret: false,
+        placeholder: 'Tài khoản tích hợp EasyInvoice',
+      },
+      {
+        key: 'EASYINVOICE_PASSWORD',
+        label: 'Password API (EASYINVOICE_PASSWORD)',
+        type: 'password',
+        required: true,
+        isSecret: true,
+        placeholder: 'Mật khẩu tích hợp EasyInvoice',
+      },
+      {
+        key: 'EASYINVOICE_API_URL',
+        label: 'URL cổng riêng (EASYINVOICE_API_URL · tuỳ chọn)',
+        type: 'url',
+        required: false,
+        isSecret: false,
+        placeholder: 'https://api.easyinvoice.vn/api/publish/importAndIssueInvoice',
+        help: 'Để trống nếu dùng cổng mặc định của Softdreams.',
+      },
+    ],
+    notes: 'Phù hợp hộ kinh doanh và cửa hàng bán lẻ phát hành hoá đơn khởi tạo từ máy tính tiền.',
   },
   {
     id: 'fpt',
     name: 'FPT.eInvoice',
     vendor: 'FPT Information System',
     protocol: 'REST JSON API',
-    standard: 'Thông tư 78 / NĐ 123',
+    standard: CURRENT_TAX_STANDARD_LABEL,
     defaultEndpoint: 'https://api.einvoice.fpt.com.vn/create-icr',
     requiredEnvVars: ['FPT_USERNAME', 'FPT_PASSWORD'],
-    notes: 'Kết nối qua API create-icr chuẩn Thông tư 78 của FPT.',
+    optionalEnvVars: [],
+    envFields: [
+      {
+        key: 'FPT_USERNAME',
+        label: 'Username API (FPT_USERNAME)',
+        type: 'text',
+        required: true,
+        isSecret: false,
+        placeholder: 'Tài khoản tích hợp FPT.eInvoice',
+      },
+      {
+        key: 'FPT_PASSWORD',
+        label: 'Password API (FPT_PASSWORD)',
+        type: 'password',
+        required: true,
+        isSecret: true,
+        placeholder: 'Mật khẩu tích hợp FPT.eInvoice',
+      },
+    ],
+    notes: 'Kết nối qua API create-icr chuẩn Thông tư 91/2026/TT-BTC của FPT.',
   },
   {
     id: 'custom',
     name: 'Webhook / Cổng khác',
     vendor: 'Tuỳ chỉnh (KiotViet, Sapo, MobiFone, CyberBill...)',
-    protocol: 'Universal JSON + TT78 XML',
-    standard: 'Thông tư 78 / NĐ 123',
+    protocol: 'Universal JSON + XML TT91/2026',
+    standard: CURRENT_TAX_STANDARD_LABEL,
     defaultEndpoint: 'Cấu hình qua EINVOICE_CUSTOM_ENDPOINT',
     requiredEnvVars: ['EINVOICE_CUSTOM_ENDPOINT'],
-    notes: 'Gửi gói dữ liệu JSON và XML chuẩn Thông tư 78 tới bất kỳ cổng trung gian nào.',
+    optionalEnvVars: ['EINVOICE_CUSTOM_BEARER_TOKEN'],
+    envFields: [
+      {
+        key: 'EINVOICE_CUSTOM_ENDPOINT',
+        label: 'URL Webhook / API HTTPS (EINVOICE_CUSTOM_ENDPOINT)',
+        type: 'url',
+        required: true,
+        isSecret: false,
+        placeholder: 'https://api.nha-cung-cap.vn/einvoice/issue',
+      },
+      {
+        key: 'EINVOICE_CUSTOM_BEARER_TOKEN',
+        label: 'Bearer Token xác thực (EINVOICE_CUSTOM_BEARER_TOKEN · tuỳ chọn)',
+        type: 'password',
+        required: false,
+        isSecret: true,
+        placeholder: 'Token xác thực nếu cổng yêu cầu',
+      },
+    ],
+    notes: 'Gửi gói dữ liệu JSON và XML chuẩn Thông tư 91/2026/TT-BTC tới bất kỳ cổng trung gian nào.',
   },
 ];
+
+const ALLOWED_ENV_FIELDS = new Map<string, EInvoiceEnvFieldMeta>();
+for (const provider of PROVIDERS) {
+  for (const field of provider.envFields) {
+    ALLOWED_ENV_FIELDS.set(field.key, field);
+  }
+}
+
+const HOST_ENV_BASELINE: Record<string, string> = {};
+for (const key of ALLOWED_ENV_FIELDS.keys()) {
+  const val = process.env[key]?.trim();
+  if (val) {
+    HOST_ENV_BASELINE[key] = val;
+  }
+}
+
+let credentialsStorePath = '';
+let savedUiCredentials: Record<string, string> = {};
+
+function readSavedCredentialsFile(filePath: string): Record<string, string> {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return {};
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { credentials?: Record<string, unknown> };
+    const source = parsed && typeof parsed === 'object' && parsed.credentials ? parsed.credentials : {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(source)) {
+      if (!ALLOWED_ENV_FIELDS.has(k) || typeof v !== 'string') continue;
+      const clean = v.trim();
+      if (clean) {
+        out[k] = clean;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeSavedCredentialsFile(filePath: string, creds: Record<string, string>) {
+  if (!filePath) return;
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const cleanCreds: Record<string, string> = {};
+  for (const [k, v] of Object.entries(creds)) {
+    if (ALLOWED_ENV_FIELDS.has(k) && typeof v === 'string' && v.trim()) {
+      cleanCreds[k] = v.trim();
+    }
+  }
+
+  if (Object.keys(cleanCreds).length === 0) {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+    return;
+  }
+
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  const payload = JSON.stringify(
+    {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      credentials: cleanCreds,
+    },
+    null,
+    2
+  );
+  fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // Windows NTFS ignores POSIX chmod; ignore gracefully
+  }
+}
+
+export function initEInvoiceEnvStore(dataDir: string) {
+  credentialsStorePath = path.join(dataDir, '.einvoice-credentials.json');
+  savedUiCredentials = readSavedCredentialsFile(credentialsStorePath);
+
+  for (const key of ALLOWED_ENV_FIELDS.keys()) {
+    if (savedUiCredentials[key]) {
+      process.env[key] = savedUiCredentials[key];
+    } else if (HOST_ENV_BASELINE[key]) {
+      process.env[key] = HOST_ENV_BASELINE[key];
+    }
+  }
+}
+
+function maskSecretPreview(secret: string): string {
+  const clean = secret.trim();
+  if (!clean) return '';
+  if (clean.length <= 4) return '••••';
+  return `••••${clean.slice(-4)}`;
+}
 
 export function getProviderMeta(id: EInvoiceProviderId): ProviderMeta | undefined {
   return PROVIDERS.find((p) => p.id === id);
 }
 
-export function getProviderEnvStatus(id: EInvoiceProviderId): Array<{ key: string; configured: boolean }> {
+export interface EInvoiceEnvFieldStatus {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'url';
+  required: boolean;
+  isSecret: boolean;
+  placeholder: string;
+  help?: string;
+  configured: boolean;
+  source: 'ui' | 'env' | 'none';
+  value: string;
+  maskedPreview: string;
+}
+
+export function getProviderEnvStatus(id: EInvoiceProviderId): EInvoiceEnvFieldStatus[] {
   const meta = getProviderMeta(id);
   if (!meta) return [];
-  return meta.requiredEnvVars.map((key) => ({
-    key,
-    configured: Boolean(process.env[key]?.trim()),
-  }));
+  return meta.envFields.map((field) => {
+    const liveVal = process.env[field.key]?.trim() ?? '';
+    const configured = Boolean(liveVal);
+    const source: 'ui' | 'env' | 'none' = !configured
+      ? 'none'
+      : savedUiCredentials[field.key]
+        ? 'ui'
+        : 'env';
+    return {
+      key: field.key,
+      label: field.label,
+      type: field.type,
+      required: field.required,
+      isSecret: field.isSecret,
+      placeholder: field.placeholder,
+      help: field.help,
+      configured,
+      source,
+      value: field.isSecret ? '' : liveVal,
+      maskedPreview: field.isSecret && configured ? maskSecretPreview(liveVal) : '',
+    };
+  });
 }
 
 export function isProviderConfigured(id: EInvoiceProviderId): boolean {
@@ -151,8 +464,115 @@ export function isProviderConfigured(id: EInvoiceProviderId): boolean {
   return meta.requiredEnvVars.every((key) => Boolean(process.env[key]?.trim()));
 }
 
+export function saveProviderCredentials(
+  id: EInvoiceProviderId,
+  rawCredentials: Record<string, unknown>,
+  clearKeys: string[] = []
+): {
+  provider: EInvoiceProviderId;
+  serverConfigured: boolean;
+  envStatus: EInvoiceEnvFieldStatus[];
+} {
+  const meta = getProviderMeta(id);
+  if (!meta) {
+    throw new Error('Nhà cung cấp hoá đơn điện tử không hợp lệ.');
+  }
+
+  const clearSet = new Set(clearKeys.filter((k) => typeof k === 'string'));
+  const nextSaved = { ...savedUiCredentials };
+
+  for (const field of meta.envFields) {
+    if (clearSet.has(field.key)) {
+      delete nextSaved[field.key];
+      if (HOST_ENV_BASELINE[field.key]) {
+        process.env[field.key] = HOST_ENV_BASELINE[field.key];
+      } else {
+        delete process.env[field.key];
+      }
+      continue;
+    }
+
+    if (!(field.key in rawCredentials)) continue;
+    const rawVal = rawCredentials[field.key];
+    if (rawVal === undefined || rawVal === null) continue;
+    if (typeof rawVal !== 'string') {
+      throw new Error(`Giá trị biến ${field.key} phải là chuỗi ký tự.`);
+    }
+
+    const trimmed = rawVal.trim();
+    if (!trimmed) {
+      if (field.isSecret) {
+        // Leave existing secret intact when password field is left blank on update
+        continue;
+      }
+      delete nextSaved[field.key];
+      if (HOST_ENV_BASELINE[field.key]) {
+        process.env[field.key] = HOST_ENV_BASELINE[field.key];
+      } else {
+        delete process.env[field.key];
+      }
+      continue;
+    }
+
+    if (/[\r\n\0]/.test(trimmed)) {
+      throw new Error(`Biến ${field.key} chứa ký tự xuống dòng không hợp lệ.`);
+    }
+
+    if (field.type === 'url') {
+      assertSafeOutboundUrl(trimmed);
+    }
+
+    nextSaved[field.key] = trimmed;
+    process.env[field.key] = trimmed;
+  }
+
+  savedUiCredentials = nextSaved;
+  writeSavedCredentialsFile(credentialsStorePath, savedUiCredentials);
+
+  return {
+    provider: id,
+    serverConfigured: isProviderConfigured(id),
+    envStatus: getProviderEnvStatus(id),
+  };
+}
+
+export function clearProviderCredentials(id: EInvoiceProviderId): {
+  provider: EInvoiceProviderId;
+  serverConfigured: boolean;
+  envStatus: EInvoiceEnvFieldStatus[];
+} {
+  const meta = getProviderMeta(id);
+  if (!meta) {
+    throw new Error('Nhà cung cấp hoá đơn điện tử không hợp lệ.');
+  }
+
+  const nextSaved = { ...savedUiCredentials };
+  for (const field of meta.envFields) {
+    delete nextSaved[field.key];
+    if (HOST_ENV_BASELINE[field.key]) {
+      process.env[field.key] = HOST_ENV_BASELINE[field.key];
+    } else {
+      delete process.env[field.key];
+    }
+  }
+
+  savedUiCredentials = nextSaved;
+  writeSavedCredentialsFile(credentialsStorePath, savedUiCredentials);
+
+  return {
+    provider: id,
+    serverConfigured: isProviderConfigured(id),
+    envStatus: getProviderEnvStatus(id),
+  };
+}
+
 export function assertSafeOutboundUrl(rawUrl: string): URL {
-  const parsed = new URL(rawUrl);
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Địa chỉ URL máy chủ hoá đơn điện tử không đúng định dạng.');
+  }
   if (parsed.protocol !== 'https:') {
     throw new Error('Chỉ cho phép kết nối HTTPS đến máy chủ hoá đơn điện tử.');
   }
@@ -161,17 +581,145 @@ export function assertSafeOutboundUrl(rawUrl: string): URL {
     host === 'localhost' ||
     host === '0.0.0.0' ||
     host === '::1' ||
+    host === '[::1]' ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     /^127\./.test(host) ||
     /^10\./.test(host) ||
     /^169\.254\./.test(host) ||
     /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^fc00:|^fd00:|^fe80:/i.test(host)
   ) {
     throw new Error('Địa chỉ máy chủ không hợp lệ (chặn mạng nội bộ).');
   }
   return parsed;
+}
+
+function resolveProviderEndpoint(id: EInvoiceProviderId): string | null {
+  switch (id) {
+    case 'misa':
+      return 'https://api.meinvoice.vn/api/v3/itg/invoicepublishing';
+    case 'viettel':
+      return 'https://api-vinvoice.viettel.vn/services/einvoiceapplication/api/InvoiceAPI/InvoiceWS/createInvoice';
+    case 'vnpt':
+      return process.env.VNPT_SERVICE_URL?.trim() || null;
+    case 'bkav':
+      return 'https://ws.ehoadon.vn/WSPublic/ExecCommand';
+    case 'easyinvoice':
+      return (
+        process.env.EASYINVOICE_API_URL?.trim() ||
+        'https://api.easyinvoice.vn/api/publish/importAndIssueInvoice'
+      );
+    case 'fpt':
+      return 'https://api.einvoice.fpt.com.vn/create-icr';
+    case 'custom':
+      return process.env.EINVOICE_CUSTOM_ENDPOINT?.trim() || null;
+  }
+}
+
+export async function testProviderConnection(
+  providerId: EInvoiceProviderId,
+  taxCode: string,
+  verifyNetwork = true
+): Promise<{
+  ok: boolean;
+  mode: 'live' | 'xml';
+  provider: EInvoiceProviderId;
+  providerName: string;
+  serverConfigured: boolean;
+  networkReachable: boolean | null;
+  envStatus: EInvoiceEnvFieldStatus[];
+  missingVars: string[];
+  message: string;
+}> {
+  const meta = getProviderMeta(providerId)!;
+  const configured = isProviderConfigured(providerId);
+  const envStatus = getProviderEnvStatus(providerId);
+  const missingVars = envStatus.filter((e) => e.required && !e.configured).map((e) => e.key);
+
+  if (!configured) {
+    return {
+      ok: true,
+      mode: 'xml',
+      provider: meta.id,
+      providerName: meta.name,
+      serverConfigured: false,
+      networkReachable: null,
+      envStatus,
+      missingVars,
+      message: `Đã xác nhận cấu hình xuất hoá đơn chuẩn ${CURRENT_TAX_STANDARD_LABEL} (${meta.name}) cho MST ${taxCode}. Thiếu biến API (${missingVars.join(', ')}) nên hệ thống đang tạo tệp XML/JSON chuẩn TT91/2026; bạn có thể nhập trực tiếp các biến này ngay ở khung bên phải để gửi API trực tiếp.`,
+    };
+  }
+
+  const endpoint = resolveProviderEndpoint(providerId);
+  if (!endpoint) {
+    return {
+      ok: false,
+      mode: 'xml',
+      provider: meta.id,
+      providerName: meta.name,
+      serverConfigured: false,
+      networkReachable: false,
+      envStatus,
+      missingVars,
+      message: `Chưa khai báo địa chỉ URL máy chủ cho ${meta.name}.`,
+    };
+  }
+
+  const safeUrl = assertSafeOutboundUrl(endpoint);
+  if (!verifyNetwork) {
+    return {
+      ok: true,
+      mode: 'live',
+      provider: meta.id,
+      providerName: meta.name,
+      serverConfigured: true,
+      networkReachable: null,
+      envStatus,
+      missingVars,
+      message: `Đã lưu đủ biến kết nối API ${meta.name} cho MST ${taxCode}.`,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const probe = await fetch(safeUrl.toString(), {
+      method: 'HEAD',
+      signal: controller.signal,
+    });
+    const reachable = probe.status > 0;
+    return {
+      ok: true,
+      mode: 'live',
+      provider: meta.id,
+      providerName: meta.name,
+      serverConfigured: true,
+      networkReachable: reachable,
+      envStatus,
+      missingVars,
+      message: `Máy chủ đã sẵn sàng kết nối trực tiếp tới ${meta.name} (${safeUrl.hostname}, HTTP ${probe.status}) cho MST ${taxCode} theo chuẩn ${CURRENT_TAX_STANDARD_LABEL}.`,
+    };
+  } catch (err) {
+    const reason =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'hết thời gian chờ phản hồi mạng'
+        : 'máy hiện ngoại tuyến hoặc cổng chặn HEAD';
+    return {
+      ok: true,
+      mode: 'live',
+      provider: meta.id,
+      providerName: meta.name,
+      serverConfigured: true,
+      networkReachable: false,
+      envStatus,
+      missingVars,
+      message: `Đã khai báo đủ mã API ${meta.name} cho MST ${taxCode} (chưa thăm dò được ${safeUrl.hostname}: ${reason}). Khi phát hành hoá đơn, hệ thống sẽ tự động truyền sang cổng nhà cung cấp.`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function escapeXml(value: string): string {
@@ -258,7 +806,7 @@ export function computeTaxBreakdown(req: EInvoiceIssueRequest) {
   };
 }
 
-export function buildTT78Xml(req: EInvoiceIssueRequest, invoiceNumber: string): string {
+export function buildTT91Xml(req: EInvoiceIssueRequest, invoiceNumber: string): string {
   const calc = computeTaxBreakdown(req);
   const vatLabel = req.vatRate === -1 ? 'KCT' : `${req.vatRate}%`;
   const isoDate = req.createdAt.slice(0, 10);
@@ -287,7 +835,7 @@ export function buildTT78Xml(req: EInvoiceIssueRequest, invoiceNumber: string): 
 <HDon>
   <DLHDon>
     <TTChung>
-      <PBan>2.0.1</PBan>
+      <PBan>2.1.0</PBan>
       <THDon>${invoiceTitle}</THDon>
       <KHMSHDon>${escapeXml(req.templateCode)}</KHMSHDon>
       <KHHDon>${escapeXml(req.invoiceSeries)}</KHHDon>
@@ -300,6 +848,13 @@ export function buildTT78Xml(req: EInvoiceIssueRequest, invoiceNumber: string): 
           ? `\n      <MCCQT>${escapeXml(req.taxAuthorityCode)}</MCCQT>`
           : ''
       }
+      <TTKhac>
+        <TTin>
+          <TTruong>ChuanPhapLy</TTruong>
+          <KDLieu>string</KDLieu>
+          <DLieu>TT91/2026/TT-BTC - ND254/2026/ND-CP</DLieu>
+        </TTin>
+      </TTKhac>
     </TTChung>
     <NDHDon>
       <NBan>
@@ -336,6 +891,8 @@ ${itemsXml}
   </DLHDon>
 </HDon>`;
 }
+
+export const buildTT78Xml = buildTT91Xml;
 
 export function buildProviderPayload(req: EInvoiceIssueRequest, invoiceNumber: string): unknown {
   const calc = computeTaxBreakdown(req);
@@ -392,6 +949,7 @@ export function buildProviderPayload(req: EInvoiceIssueRequest, invoiceNumber: s
           adjustmentType: '1',
           paymentStatus: true,
           transactionUuid: req.invoiceId,
+          isPos: isCashRegister,
         },
         buyerInfo: {
           buyerName: req.buyerName,
@@ -431,7 +989,7 @@ export function buildProviderPayload(req: EInvoiceIssueRequest, invoiceNumber: s
         pattern: req.templateCode,
         serial: req.invoiceSeries,
         fkey: req.invoiceId,
-        xmlData: buildTT78Xml(req, invoiceNumber),
+        xmlData: buildTT91Xml(req, invoiceNumber),
       };
 
     case 'bkav':
@@ -450,6 +1008,7 @@ export function buildProviderPayload(req: EInvoiceIssueRequest, invoiceNumber: s
               InvoiceForm: req.templateCode,
               InvoiceSerial: req.invoiceSeries,
               OriginalInvoiceIdentify: req.invoiceId,
+              IsCashRegister: isCashRegister,
             },
             ListInvoiceDetailsWS: calc.lines.map((l) => ({
               ItemName: l.name,
@@ -524,7 +1083,8 @@ export function buildProviderPayload(req: EInvoiceIssueRequest, invoiceNumber: s
 
     case 'custom':
       return {
-        standard: 'TT78-ND123',
+        standard: 'TT91-2026-ND254-2026',
+        issuanceMode: isCashRegister ? 'cash_register' : 'standard',
         referenceId: req.invoiceId,
         templateCode: req.templateCode,
         invoiceSeries: req.invoiceSeries,
@@ -551,7 +1111,7 @@ export function buildProviderPayload(req: EInvoiceIssueRequest, invoiceNumber: s
           totalWithVat: calc.totalWithVat,
         },
         items: calc.lines,
-        tt78Xml: buildTT78Xml(req, invoiceNumber),
+        xmlPayload: buildTT91Xml(req, invoiceNumber),
       };
   }
 }
@@ -603,7 +1163,7 @@ export async function dispatchToProvider(
   xmlPayload: string;
 }> {
   const providerPayload = buildProviderPayload(req, invoiceNumber);
-  const xmlPayload = buildTT78Xml(req, invoiceNumber);
+  const xmlPayload = buildTT91Xml(req, invoiceNumber);
   const configured = isProviderConfigured(req.provider);
 
   if (!configured) {
@@ -614,7 +1174,7 @@ export async function dispatchToProvider(
       invoiceNumber,
       lookupCode: `${req.provider.toUpperCase()}-${seedCode}`,
       cqtCode: `${new Date().getFullYear()}-${seedCode.padStart(8, '0')}`,
-      message: `Đã phát hành hoá đơn số ${invoiceNumber} chuẩn Thông tư 78 (${meta?.name ?? req.provider}). Có thể tải XML/JSON hoặc kết nối biến môi trường (${meta?.requiredEnvVars.join(', ')}) để truyền API trực tiếp.`,
+      message: `Đã phát hành hoá đơn số ${invoiceNumber} chuẩn ${CURRENT_TAX_STANDARD_LABEL} (${meta?.name ?? req.provider}). Có thể tải XML/JSON hoặc nhập trực tiếp biến kết nối (${meta?.requiredEnvVars.join(', ')}) tại mục Hoá đơn điện tử để truyền API trực tiếp.`,
       providerPayload,
       xmlPayload,
     };

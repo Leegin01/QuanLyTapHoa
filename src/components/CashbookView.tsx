@@ -320,6 +320,7 @@ export function CashbookView({
       e.type === 'income' ? e.amount : 0,
       e.type === 'expense' ? e.amount : 0,
     ]);
+    const netCashflow = filteredSummary.income - filteredSummary.expense;
     downloadCsv(`so-quy-thu-chi-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows, {
       summaryRows: [
         [
@@ -329,9 +330,20 @@ export function CashbookView({
           '',
           '',
           '',
-          `Chênh lệch Thu - Chi: ${filteredSummary.income - filteredSummary.expense} đ`,
+          '',
           filteredSummary.income,
           filteredSummary.expense,
+        ],
+        [
+          '',
+          'CHÊNH LỆCH THU - CHI',
+          '',
+          '',
+          '',
+          '',
+          netCashflow >= 0 ? 'Thặng dư quỹ' : 'Chi vượt thu',
+          netCashflow >= 0 ? netCashflow : '',
+          netCashflow < 0 ? Math.abs(netCashflow) : '',
         ],
       ],
     });
@@ -806,7 +818,7 @@ export function CashbookView({
               <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 space-y-1.5 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Tiền mặt đầu ca</span>
-                  <span className="font-mono-tabular">{formatVND(settings.openingCash)}</span>
+                  <span className="font-mono-tabular">{formatVND(effectiveOpeningCash)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Bán hàng tiền mặt</span>

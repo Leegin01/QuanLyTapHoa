@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, session, shell } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -28,6 +29,7 @@ async function bootEmbeddedServer() {
   process.env.EMBEDDED_SERVER = '1';
   process.env.APP_ROOT_DIR = rootDir;
   process.env.APP_DIST_DIR = distDir;
+  process.env.APP_DATA_DIR = app.getPath('userData');
 
   const mod = await import(pathToFileURL(serverEntry).href);
   if (typeof mod.startServer !== 'function') {
@@ -73,7 +75,7 @@ function createWindow(appUrl) {
     minWidth: 1024,
     minHeight: 680,
     title: 'Quản Lý Tạp Hoá',
-    icon: iconPath,
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
     webPreferences: {
