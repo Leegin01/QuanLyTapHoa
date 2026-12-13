@@ -1,0 +1,25 @@
+HUONG DAN XUAT FILE .EXE CHAY TREN WINDOWS (KHONG CAN GITHUB)
+================================================================
+
+1. Yeu cau tren may tinh Windows 10/11:
+   - Cai dat Node.js LTS (ban 20 tro len) tai: https://nodejs.org/
+
+2. Cac buoc xuat file .exe (chi mat ~1-2 phut):
+   - Giai nen thu muc nay ra may tinh (vi du: D:\QuanLyTapHoa).
+   - Mo PowerShell trong thu muc goc vua giai nen (giu Shift + chuot phai vao vung trong -> Open PowerShell window here).
+   - Dan dong lenh sau va bam Enter:
+
+     powershell -ExecutionPolicy Bypass -File .\scripts\Xuat-File-EXE.ps1
+
+3. Ket qua trong thu muc release\:
+   - QuanLyTapHoa-Setup-1.1.0-x64.exe    (Bo cai dat chuan Windows, tao icon Desktop)
+   - QuanLyTapHoa-Portable-1.1.0-x64.exe (Ban chay ngay khong can cai dat)
+   - QuanLyTapHoa-RootCert.cer           (Chung thu ky so ca nhan SHA-256)
+   - SHA256SUMS.txt                      (Ma kiem tra toan ven file)
+   - win-unpacked\QuanLyTapHoa.exe       (Thu muc chay truc tiep)
+
+4. Cach tin cay chu ky so ca nhan tren may quay Windows (lam 1 lan):
+   - Mo file release\QuanLyTapHoa-RootCert.cer
+   - Bam "Install Certificate..." -> chon "Local Machine" -> Next
+   - Chon "Place all certificates in the following store" -> Browse -> "Trusted Root Certification Authorities"
+   - Bam Finish -> Windows se tin cay chu ky SHA-256 cho cac file .exe cua ban.

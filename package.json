@@ -1,6 +1,8 @@
 {
   "name": "quan-ly-tap-hoa",
   "version": "1.1.0",
+  "description": "Phần mềm Quản Lý Tạp Hoá - Bán hàng POS, quét mã vạch, kiểm kho, sổ nợ, thu chi và hoá đơn điện tử",
+  "author": "Quan Ly Tap Hoa POS",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",

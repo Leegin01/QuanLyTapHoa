@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   GitBranch,
@@ -190,6 +191,7 @@ export function WindowsUpdateModal({
   const [pushing, setPushing] = useState(false);
   const [hasServerToken, setHasServerToken] = useState<boolean | null>(null);
   const [checkInfo, setCheckInfo] = useState<GitHubCheckInfo | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -558,16 +560,35 @@ export function WindowsUpdateModal({
                     trên Windows (cần có sẵn Node.js LTS).
                   </li>
                   <li>
-                    Mở thư mục <code>scripts</code>, chuột phải vào tệp{' '}
-                    <code>Xuat-File-EXE.ps1</code> → chọn <strong>Run with PowerShell</strong>{' '}
-                    (hoặc mở PowerShell tại thư mục gốc gõ <code>npm run build:exe</code>).
-                  </li>
-                  <li>
-                    Sau ~1–2 phút, toàn bộ tệp <strong>QuanLyTapHoa-Setup.exe</strong>,{' '}
-                    <strong>Portable.exe</strong> và chứng thư ký số <code>.cer</code> sẽ xuất hiện
-                    trong thư mục <code>release</code>.
+                    Mở PowerShell tại thư mục vừa giải nén (giữ Shift + chuột phải vào vùng trống →
+                    <strong> Open PowerShell window here</strong>) và dán lệnh dưới đây rồi bấm Enter:
                   </li>
                 </ol>
+                <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded px-2.5 py-2">
+                  <code className="flex-1 text-[11px] font-mono-tabular text-slate-900 select-all break-all">
+                    powershell -ExecutionPolicy Bypass -File .\scripts\Xuat-File-EXE.ps1
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(
+                        'powershell -ExecutionPolicy Bypass -File .\\scripts\\Xuat-File-EXE.ps1'
+                      );
+                      setCopiedCmd(true);
+                      window.setTimeout(() => setCopiedCmd(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedCmd ? 'Đã chép' : 'Chép lệnh'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-700 leading-relaxed">
+                  3. Sau ~1–2 phút, toàn bộ tệp <strong>QuanLyTapHoa-Setup.exe</strong>,{' '}
+                  <strong>QuanLyTapHoa-Portable.exe</strong>, thư mục chạy trực tiếp{' '}
+                  <code>win-unpacked</code> và chứng thư ký số <code>.cer</code> sẽ mở sẵn trong
+                  thư mục <code>release</code>.
+                </p>
               </div>
 
               {/* Individual Signing Guide */}

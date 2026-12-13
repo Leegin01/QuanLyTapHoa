@@ -466,6 +466,23 @@ export function resolveCartLinePricing(item: CartItem, product?: Product): {
   };
 }
 
+export function resolveActiveStaff(live: Pick<PersistedState, 'staffMembers' | 'activeStaffId'>): StaffMember {
+  return (
+    live.staffMembers.find((s) => s.id === live.activeStaffId && s.active) ??
+    live.staffMembers.find((s) => s.role === 'owner' && s.active) ??
+    live.staffMembers[0] ??
+    SEED_STAFF_MEMBERS[0]
+  );
+}
+
+export function staffHasPermission(
+  live: Pick<PersistedState, 'staffMembers' | 'activeStaffId'>,
+  perm: StaffPermission
+): boolean {
+  const operator = resolveActiveStaff(live);
+  return operator.role === 'owner' || operator.permissions.includes(perm);
+}
+
 export function useStoreState() {
   const [state, setState] = useState<PersistedState>(loadInitialState);
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -490,7 +507,7 @@ export function useStoreState() {
   const clearStorageWarning = () => setStorageWarning('');
 
   const getProductCartBaseQty = (items: CartItem[], productId: string, excludePackMode?: 'unit' | 'pack') => {
-    const product = state.products.find((p) => p.id === productId);
+    const product = stateRef.current.products.find((p) => p.id === productId);
     if (!product) return 0;
     return items.reduce((sum, item) => {
       if (item.productId !== productId) return sum;
@@ -502,11 +519,12 @@ export function useStoreState() {
   };
 
   const addToCart = (productId: string, unitMode: 'unit' | 'pack' = 'unit') => {
-    const product = state.products.find((p) => p.id === productId);
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    const product = stateRef.current.products.find((p) => p.id === productId);
     if (!product || product.stock <= 0) return;
 
     const mult = unitMode === 'pack' && product.packSize && product.packSize > 1 ? product.packSize : 1;
-    const effectiveMode = mult > 1 ? 'pack' : 'unit';
+    const effectiveMode: 'unit' | 'pack' = mult > 1 ? 'pack' : 'unit';
 
     setCart((prev) => {
       const usedBaseQty = getProductCartBaseQty(prev, productId);
@@ -515,14 +533,15 @@ export function useStoreState() {
       const existing = prev.find(
         (item) => item.productId === productId && (item.unitMode ?? 'unit') === effectiveMode
       );
-      if (existing) {
-        return prev.map((item) =>
-          item.productId === productId && (item.unitMode ?? 'unit') === effectiveMode
-            ? { ...item, quantity: item.quantity + 1 }
-            : item
-        );
-      }
-      return [...prev, { productId, quantity: 1, unitMode: effectiveMode }];
+      const nextCart: CartItem[] = existing
+        ? prev.map((item) =>
+            item.productId === productId && (item.unitMode ?? 'unit') === effectiveMode
+              ? { ...item, quantity: item.quantity + 1 }
+              : item
+          )
+        : [...prev, { productId, quantity: 1, unitMode: effectiveMode }];
+      cartRef.current = nextCart;
+      return nextCart;
     });
   };
 
@@ -533,6 +552,7 @@ export function useStoreState() {
     cost?: number;
     quantity?: number;
   }) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
     if (!params.name.trim() || !Number.isFinite(params.price) || params.price <= 0) return;
     const item: CartItem = {
       productId: uid('custom'),
@@ -543,7 +563,11 @@ export function useStoreState() {
       customPrice: Math.round(params.price),
       customCost: Math.max(0, Math.round(finiteNum(params.cost, 0))),
     };
-    setCart((prev) => [...prev, item]);
+    setCart((prev) => {
+      const nextCart = [...prev, item];
+      cartRef.current = nextCart;
+      return nextCart;
+    });
   };
 
   const updateCartQuantity = (
@@ -551,18 +575,21 @@ export function useStoreState() {
     quantity: number,
     unitMode: 'unit' | 'pack' = 'unit'
   ) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
     if (!Number.isFinite(quantity)) return;
 
     if (quantity <= 0) {
-      setCart((prev) =>
-        prev.filter(
+      setCart((prev) => {
+        const nextCart = prev.filter(
           (item) => !(item.productId === productId && (item.unitMode ?? 'unit') === unitMode)
-        )
-      );
+        );
+        cartRef.current = nextCart;
+        return nextCart;
+      });
       return;
     }
 
-    const product = state.products.find((p) => p.id === productId);
+    const product = stateRef.current.products.find((p) => p.id === productId);
 
     setCart((prev) => {
       const existing = prev.find(
@@ -571,11 +598,13 @@ export function useStoreState() {
       if (!existing) return prev;
 
       if (existing.isCustom) {
-        return prev.map((item) =>
+        const nextCart = prev.map((item) =>
           item.productId === productId
             ? { ...item, quantity: Math.max(1, Math.floor(quantity)) }
             : item
         );
+        cartRef.current = nextCart;
+        return nextCart;
       }
 
       if (!product) return prev;
@@ -591,16 +620,19 @@ export function useStoreState() {
       const clamped = Math.min(Math.floor(quantity), maxAllowed);
       if (clamped <= 0) return prev;
 
-      return prev.map((item) =>
+      const nextCart = prev.map((item) =>
         item.productId === productId && (item.unitMode ?? 'unit') === unitMode
           ? { ...item, quantity: clamped }
           : item
       );
+      cartRef.current = nextCart;
+      return nextCart;
     });
   };
 
   const toggleCartItemUnitMode = (productId: string, currentMode: 'unit' | 'pack') => {
-    const product = state.products.find((p) => p.id === productId);
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    const product = stateRef.current.products.find((p) => p.id === productId);
     if (!product || !product.packUnit || !product.packSize || product.packSize <= 1) return;
     const nextMode: 'unit' | 'pack' = currentMode === 'unit' ? 'pack' : 'unit';
     const nextMult = nextMode === 'pack' ? product.packSize : 1;
@@ -624,13 +656,15 @@ export function useStoreState() {
       );
       if (existingNext) {
         const mergedQty = Math.min(existingNext.quantity + 1, maxNextQty + existingNext.quantity);
-        return withoutTarget.map((i) =>
+        const nextCart = withoutTarget.map((i) =>
           i.productId === productId && (i.unitMode ?? 'unit') === nextMode
             ? { ...i, quantity: mergedQty }
             : i
         );
+        cartRef.current = nextCart;
+        return nextCart;
       }
-      return [
+      const nextCart: CartItem[] = [
         ...withoutTarget,
         {
           productId,
@@ -638,48 +672,65 @@ export function useStoreState() {
           unitMode: nextMode,
         },
       ];
+      cartRef.current = nextCart;
+      return nextCart;
     });
   };
 
   const removeFromCart = (productId: string, unitMode: 'unit' | 'pack' = 'unit') => {
-    setCart((prev) =>
-      prev.filter(
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    setCart((prev) => {
+      const nextCart = prev.filter(
         (item) => !(item.productId === productId && (item.unitMode ?? 'unit') === unitMode)
-      )
-    );
+      );
+      cartRef.current = nextCart;
+      return nextCart;
+    });
   };
 
-  const clearCart = () => setCart([]);
+  const clearCart = () => {
+    cartRef.current = [];
+    setCart([]);
+  };
 
   const parkCurrentOrder = (params: {
     customerId: string;
     discount: number;
     note: string;
   }) => {
-    if (cart.length === 0) return;
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    const liveCart = cartRef.current;
+    if (liveCart.length === 0) return;
+    const live = stateRef.current;
     const customerName = params.customerId
-      ? state.customers.find((c) => c.id === params.customerId)?.name
+      ? live.customers.find((c) => c.id === params.customerId)?.name
       : undefined;
-    const nextIdx = state.parkedOrders.length + 1;
+    const nextIdx = live.parkedOrders.length + 1;
     const parked: ParkedOrder = {
       id: uid('hold'),
       label: customerName ? `Đơn chờ · ${customerName}` : `Đơn chờ #${nextIdx}`,
-      items: cart,
+      items: liveCart,
       customerId: params.customerId,
       discount: Math.max(0, Math.round(finiteNum(params.discount, 0))),
       note: params.note,
       createdAt: new Date().toISOString(),
     };
-    setState((prev) => ({
-      ...prev,
-      parkedOrders: [parked, ...prev.parkedOrders],
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        parkedOrders: [parked, ...prev.parkedOrders],
+      };
+      stateRef.current = next;
+      return next;
+    });
+    cartRef.current = [];
     setCart([]);
   };
 
   const resumeParkedOrder = (
     parkedId: string
   ): (ParkedOrder & { stockAdjusted?: boolean }) | null => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return null;
     const liveState = stateRef.current;
     const target = liveState.parkedOrders.find((o) => o.id === parkedId);
     if (!target) return null;
@@ -729,10 +780,15 @@ export function useStoreState() {
   };
 
   const deleteParkedOrder = (parkedId: string) => {
-    setState((prev) => ({
-      ...prev,
-      parkedOrders: prev.parkedOrders.filter((o) => o.id !== parkedId),
-    }));
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        parkedOrders: prev.parkedOrders.filter((o) => o.id !== parkedId),
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const completeSale = (params: {
@@ -745,6 +801,7 @@ export function useStoreState() {
     buyerTaxCode?: string;
     buyerEmail?: string;
   }): Invoice | null => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return null;
     const liveCart = cartRef.current;
     const liveState = stateRef.current;
     if (liveCart.length === 0) return null;
@@ -901,6 +958,15 @@ export function useStoreState() {
     providerOverride?: EInvoiceProviderId
   ): Promise<{ ok: true; result: EInvoiceResult } | { ok: false; message: string }> => {
     const liveState = stateRef.current;
+    const canIssue =
+      staffHasPermission(liveState, 'einvoice') ||
+      (staffHasPermission(liveState, 'pos') && liveState.eInvoiceConfig.autoIssueOnCheckout);
+    if (!canIssue) {
+      return {
+        ok: false,
+        message: 'Tài khoản hiện tại chưa được cấp quyền phát hành hoá đơn điện tử.',
+      };
+    }
     const config = liveState.eInvoiceConfig;
     const provider = providerOverride ?? config.provider;
     const customer = invoice.customerId
@@ -1025,6 +1091,7 @@ export function useStoreState() {
   };
 
   const voidInvoice = (invoiceId: string) => {
+    if (!staffHasPermission(stateRef.current, 'voidInvoice')) return;
     const now = new Date().toISOString();
 
     setState((prev) => {
@@ -1065,34 +1132,46 @@ export function useStoreState() {
         updatedDebtTx = [refundTx, ...prev.debtTransactions];
       }
 
-      return {
+      const next = {
         ...prev,
         products: restoredProducts,
         customers: updatedCustomers,
         debtTransactions: updatedDebtTx,
         invoices: prev.invoices.map((inv) =>
-          inv.id === invoiceId ? { ...inv, status: 'voided' } : inv
+          inv.id === invoiceId ? { ...inv, status: 'voided' as const } : inv
         ),
       };
+      stateRef.current = next;
+      return next;
     });
   };
 
   const addProduct = (data: Omit<Product, 'id'>) => {
+    if (!staffHasPermission(stateRef.current, 'inventory')) return;
     const newProduct: Product = {
       ...data,
       id: uid('p'),
     };
-    setState((prev) => ({
-      ...prev,
-      products: [newProduct, ...prev.products],
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        products: [newProduct, ...prev.products],
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const updateProduct = (id: string, patch: Partial<Omit<Product, 'id'>>) => {
-    setState((prev) => ({
-      ...prev,
-      products: prev.products.map((p) => (p.id === id ? { ...p, ...patch } : p)),
-    }));
+    if (!staffHasPermission(stateRef.current, 'inventory')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        products: prev.products.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const restockProduct = (params: {
@@ -1103,6 +1182,7 @@ export function useStoreState() {
     note: string;
     expiryDate?: string;
   }) => {
+    if (!staffHasPermission(stateRef.current, 'inventory')) return;
     if (!Number.isFinite(params.addedQuantity) || params.addedQuantity <= 0) return;
     const qty = Math.floor(params.addedQuantity);
     const safeCost = Math.max(0, finiteNum(params.unitCost, 0));
@@ -1129,7 +1209,7 @@ export function useStoreState() {
         createdAt: now,
       };
 
-      return {
+      const next = {
         ...prev,
         products: prev.products.map((p) =>
           p.id === params.id
@@ -1143,6 +1223,8 @@ export function useStoreState() {
         ),
         stockIns: [record, ...prev.stockIns],
       };
+      stateRef.current = next;
+      return next;
     });
   };
 
@@ -1152,6 +1234,7 @@ export function useStoreState() {
     reason: StockAdjustmentReason;
     note: string;
   }) => {
+    if (!staffHasPermission(stateRef.current, 'inventory')) return;
     if (!Number.isFinite(params.newStock)) return;
     const safeNewStock = Math.max(0, Math.floor(params.newStock));
     const now = new Date().toISOString();
@@ -1179,22 +1262,33 @@ export function useStoreState() {
         createdAt: now,
       };
 
-      return {
+      const next = {
         ...prev,
         products: prev.products.map((p) =>
           p.id === params.id ? { ...p, stock: safeNewStock } : p
         ),
         stockAdjustments: [adj, ...prev.stockAdjustments],
       };
+      stateRef.current = next;
+      return next;
     });
   };
 
   const deleteProduct = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      products: prev.products.filter((p) => p.id !== id),
-    }));
-    setCart((prev) => prev.filter((item) => item.productId !== id));
+    if (!staffHasPermission(stateRef.current, 'inventory')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        products: prev.products.filter((p) => p.id !== id),
+      };
+      stateRef.current = next;
+      return next;
+    });
+    setCart((prev) => {
+      const nextCart = prev.filter((item) => item.productId !== id);
+      cartRef.current = nextCart;
+      return nextCart;
+    });
   };
 
   const addCustomer = (data: {
@@ -1213,6 +1307,9 @@ export function useStoreState() {
       balance: opening,
       updatedAt: now,
     };
+    if (!staffHasPermission(stateRef.current, 'credit') && !staffHasPermission(stateRef.current, 'pos')) {
+      return customer;
+    }
     setState((prev) => {
       const nextDebtTx =
         opening > 0
@@ -1228,11 +1325,13 @@ export function useStoreState() {
               ...prev.debtTransactions,
             ]
           : prev.debtTransactions;
-      return {
+      const next = {
         ...prev,
         customers: [customer, ...prev.customers],
         debtTransactions: nextDebtTx,
       };
+      stateRef.current = next;
+      return next;
     });
     return customer;
   };
@@ -1241,50 +1340,65 @@ export function useStoreState() {
     customerId: string,
     patch: { name: string; phone: string; address: string }
   ) => {
-    setState((prev) => ({
-      ...prev,
-      customers: prev.customers.map((c) =>
-        c.id === customerId
-          ? {
-              ...c,
-              name: patch.name.trim() || c.name,
-              phone: patch.phone.trim(),
-              address: patch.address.trim(),
-              updatedAt: new Date().toISOString(),
-            }
-          : c
-      ),
-    }));
+    if (!staffHasPermission(stateRef.current, 'credit')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        customers: prev.customers.map((c) =>
+          c.id === customerId
+            ? {
+                ...c,
+                name: patch.name.trim() || c.name,
+                phone: patch.phone.trim(),
+                address: patch.address.trim(),
+                updatedAt: new Date().toISOString(),
+              }
+            : c
+        ),
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const deleteCustomer = (customerId: string) => {
-    setState((prev) => ({
-      ...prev,
-      customers: prev.customers.filter((c) => c.id !== customerId || c.balance > 0),
-    }));
+    if (!staffHasPermission(stateRef.current, 'credit')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        customers: prev.customers.filter((c) => c.id !== customerId || c.balance > 0),
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const addManualDebtCharge = (customerId: string, amount: number, note: string) => {
+    if (!staffHasPermission(stateRef.current, 'credit')) return;
     if (!Number.isFinite(amount) || amount <= 0) return;
     const safeAmount = Math.round(amount);
     const now = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      customers: prev.customers.map((c) =>
-        c.id === customerId ? { ...c, balance: c.balance + safeAmount, updatedAt: now } : c
-      ),
-      debtTransactions: [
-        {
-          id: uid('dt'),
-          customerId,
-          type: 'charge',
-          amount: safeAmount,
-          note: note.trim() || 'Ghi nợ bổ sung',
-          createdAt: now,
-        },
-        ...prev.debtTransactions,
-      ],
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        customers: prev.customers.map((c) =>
+          c.id === customerId ? { ...c, balance: c.balance + safeAmount, updatedAt: now } : c
+        ),
+        debtTransactions: [
+          {
+            id: uid('dt'),
+            customerId,
+            type: 'charge' as const,
+            amount: safeAmount,
+            note: note.trim() || 'Ghi nợ bổ sung',
+            createdAt: now,
+          },
+          ...prev.debtTransactions,
+        ],
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const recordDebtPayment = (
@@ -1293,6 +1407,7 @@ export function useStoreState() {
     note: string,
     paymentMethod: 'cash' | 'transfer' = 'cash'
   ) => {
+    if (!staffHasPermission(stateRef.current, 'credit')) return;
     if (!Number.isFinite(amount) || amount <= 0) return;
     const safeAmount = Math.round(amount);
     const now = new Date().toISOString();
@@ -1318,33 +1433,45 @@ export function useStoreState() {
           `Khách trả nợ (${paymentMethod === 'transfer' ? 'Chuyển khoản' : 'Tiền mặt'})`,
         createdAt: now,
       };
-      return {
+      const next = {
         ...prev,
         customers: updatedCustomers,
         debtTransactions: [tx, ...prev.debtTransactions],
       };
+      stateRef.current = next;
+      return next;
     });
   };
 
   const addCashbookEntry = (entry: Omit<CashbookEntry, 'id' | 'createdAt'>) => {
+    if (!staffHasPermission(stateRef.current, 'cashbook')) return;
     if (!Number.isFinite(entry.amount) || entry.amount <= 0) return;
-    const next: CashbookEntry = {
+    const nextEntry: CashbookEntry = {
       ...entry,
       amount: Math.round(entry.amount),
       id: uid('cb'),
       createdAt: new Date().toISOString(),
     };
-    setState((prev) => ({
-      ...prev,
-      cashbookEntries: [next, ...prev.cashbookEntries],
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        cashbookEntries: [nextEntry, ...prev.cashbookEntries],
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const deleteCashbookEntry = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      cashbookEntries: prev.cashbookEntries.filter((e) => e.id !== id),
-    }));
+    if (!staffHasPermission(stateRef.current, 'cashbook')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        cashbookEntries: prev.cashbookEntries.filter((e) => e.id !== id),
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const closeShift = (params: {
@@ -1359,6 +1486,12 @@ export function useStoreState() {
     transferSales?: number;
     creditSales?: number;
   }) => {
+    if (
+      !staffHasPermission(stateRef.current, 'cashbook') &&
+      !staffHasPermission(stateRef.current, 'staffAdmin')
+    ) {
+      return;
+    }
     const safeActualCash = Math.max(0, Math.round(finiteNum(params.actualCash, 0)));
     const safeExpectedCash = Math.round(finiteNum(params.expectedCash, 0));
     const closedAt = new Date().toISOString();
@@ -1588,6 +1721,12 @@ export function useStoreState() {
     note: string;
   }): { ok: true; shift: ActiveShift } | { ok: false; message: string } => {
     const live = stateRef.current;
+    if (!staffHasPermission(live, 'cashbook') && !staffHasPermission(live, 'staffAdmin')) {
+      return {
+        ok: false,
+        message: 'Tài khoản hiện tại chưa được cấp quyền Check-in ca làm việc.',
+      };
+    }
     if (live.activeShift) {
       return {
         ok: false,
@@ -1632,22 +1771,54 @@ export function useStoreState() {
   };
 
   const updateSettings = (settings: StoreSettings) => {
-    setState((prev) => ({ ...prev, settings }));
+    if (!staffHasPermission(stateRef.current, 'reports')) return;
+    setState((prev) => {
+      const next = { ...prev, settings };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const updateOpeningCash = (amount: number) => {
+    if (
+      !staffHasPermission(stateRef.current, 'cashbook') &&
+      !staffHasPermission(stateRef.current, 'reports')
+    ) {
+      return;
+    }
+    const safeOpening = Math.max(0, Math.round(finiteNum(amount, 0)));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        settings: { ...prev.settings, openingCash: safeOpening },
+      };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const updateEInvoiceConfig = (eInvoiceConfig: EInvoiceConfig) => {
-    setState((prev) => ({ ...prev, eInvoiceConfig }));
+    if (!staffHasPermission(stateRef.current, 'einvoice')) return;
+    setState((prev) => {
+      const next = { ...prev, eInvoiceConfig };
+      stateRef.current = next;
+      return next;
+    });
   };
 
   const exportBackupJson = (): string => {
-    return JSON.stringify(state, null, 2);
+    if (!staffHasPermission(stateRef.current, 'reports')) return '';
+    return JSON.stringify(stateRef.current, null, 2);
   };
 
   const importBackupJson = (jsonText: string): boolean => {
+    if (!staffHasPermission(stateRef.current, 'reports')) return false;
     try {
       const parsed = JSON.parse(jsonText) as Partial<PersistedState>;
       const sanitized = buildSanitizedState(parsed, false);
       if (!sanitized) return false;
+      stateRef.current = sanitized;
+      cartRef.current = [];
       setState(sanitized);
       setCart([]);
       return true;
@@ -1657,6 +1828,7 @@ export function useStoreState() {
   };
 
   const resetDemoData = () => {
+    if (!staffHasPermission(stateRef.current, 'reports')) return;
     const fresh = createDemoState();
     try {
       for (const k of LEGACY_KEYS) {
@@ -1674,6 +1846,7 @@ export function useStoreState() {
   };
 
   const resetForFreshStart = () => {
+    if (!staffHasPermission(stateRef.current, 'reports')) return;
     setState((prev) => {
       const next: PersistedState = {
         ...prev,
@@ -1696,6 +1869,7 @@ export function useStoreState() {
   };
 
   const resetBlankAll = () => {
+    if (!staffHasPermission(stateRef.current, 'reports')) return;
     const blank = createBlankState();
     try {
       for (const k of LEGACY_KEYS) {
@@ -1763,6 +1937,7 @@ export function useStoreState() {
     updateStaffMember,
     deleteStaffMember,
     updateSettings,
+    updateOpeningCash,
     updateEInvoiceConfig,
     exportBackupJson,
     importBackupJson,

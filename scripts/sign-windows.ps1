@@ -5,11 +5,38 @@ param(
   [string]$PfxPath = "",
   [string]$PfxPassword = "",
   [switch]$GenerateTestCert,
+  [switch]$CreateCertOnly,
+  [string]$OutPfxPath = "",
+  [string]$OutCerPath = "",
   [string]$PublisherCN = "CN=Quan Ly Tap Hoa POS",
   [string]$TimestampUrl = "http://timestamp.digicert.com"
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($CreateCertOnly) {
+  $certDir = Split-Path -Parent $OutPfxPath
+  if ($certDir -and -not (Test-Path $certDir)) {
+    New-Item -ItemType Directory -Path $certDir -Force | Out-Null
+  }
+  $cert = New-SelfSignedCertificate `
+    -Type CodeSigningCert `
+    -Subject $PublisherCN `
+    -KeyAlgorithm RSA `
+    -KeyLength 2048 `
+    -HashAlgorithm SHA256 `
+    -NotAfter (Get-Date).AddYears(3) `
+    -CertStoreLocation "Cert:\CurrentUser\My"
+
+  $tempPass = if ($PfxPassword) { $PfxPassword } else { [Guid]::NewGuid().ToString("N") }
+  $securePass = ConvertTo-SecureString -String $tempPass -Force -AsPlainText
+  Export-PfxCertificate -Cert $cert -FilePath $OutPfxPath -Password $securePass | Out-Null
+  if ($OutCerPath) {
+    Export-Certificate -Cert $cert -FilePath $OutCerPath | Out-Null
+  }
+  Write-Output $tempPass
+  exit 0
+}
 
 function Find-SignTool {
   $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
@@ -69,7 +96,7 @@ if ($PfxPath -and (Test-Path $PfxPath)) {
   $signCert = $cert
   Write-Host "Da xuat chung thu cong khai noi bo: $publicCerPath"
 } else {
-  Write-Host "Khong co chung thu ky so. Dang kiem tra chu ky san co..."
+  Write-Host "Dang kiem tra chu ky so tren cac file .exe..."
 }
 
 $signTool = Find-SignTool
@@ -88,7 +115,6 @@ if ($PfxPath -and (Test-Path $PfxPath)) {
       }
     } else {
       if (-not $signCert) {
-        $secPwd = if ($PfxPassword) { ConvertTo-SecureString -String $PfxPassword -Force -AsPlainText } else { $null }
         $col = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2Collection
         $col.Import($PfxPath, $PfxPassword, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable)
         $signCert = $col | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
@@ -96,7 +122,11 @@ if ($PfxPath -and (Test-Path $PfxPath)) {
       if (-not $signCert) {
         throw "Khong tim thay private key trong file .pfx"
       }
-      $res = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $signCert -HashAlgorithm SHA256 -TimestampServer $TimestampUrl
+      try {
+        $res = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $signCert -HashAlgorithm SHA256 -TimestampServer $TimestampUrl
+      } catch {
+        $res = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $signCert -HashAlgorithm SHA256
+      }
       if ($res.Status -eq "UnknownError") {
         throw "Set-AuthenticodeSignature that bai tren $($file.Name): $($res.StatusMessage)"
       }

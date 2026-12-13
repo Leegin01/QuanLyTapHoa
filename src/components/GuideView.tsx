@@ -14,7 +14,7 @@ interface GuideViewProps {
   onNavigate: (view: ActiveView) => void;
   onOpenHardwareModal: () => void;
   onOpenCameraScanner: () => void;
-  onOpenResetModal: () => void;
+  onOpenResetModal?: () => void;
 }
 
 type GuideCategory =
@@ -250,7 +250,7 @@ export function GuideView({
         tips: [
           'Luôn tải một bản sao lưu JSON trước khi bấm Reset dữ liệu nếu bạn đang có dữ liệu bán hàng thật.',
         ],
-        actionLabel: 'Mở tuỳ chọn Reset dữ liệu',
+        actionLabel: onOpenResetModal ? 'Mở tuỳ chọn Reset dữ liệu' : undefined,
         onAction: onOpenResetModal,
       },
     ],
@@ -319,14 +319,16 @@ export function GuideView({
               <Camera className="w-3.5 h-3.5 text-teal-700" />
               Thử quét Camera
             </button>
-            <button
-              type="button"
-              onClick={onOpenResetModal}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset dữ liệu
-            </button>
+            {onOpenResetModal && (
+              <button
+                type="button"
+                onClick={onOpenResetModal}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset dữ liệu
+              </button>
+            )}
           </div>
         </div>
 
@@ -398,7 +400,7 @@ export function GuideView({
             }}
             className="mt-3 px-3.5 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100"
           >
-            Xem toàn bộ 9 phần hướng dẫn
+            Xem toàn bộ 10 phần hướng dẫn
           </button>
         </div>
       ) : (

@@ -135,6 +135,10 @@ export function App() {
           inv.eInvoice?.lookupCode.toLowerCase() === code.toLowerCase()
       );
       if (matchingInvoice) {
+        if (!store.hasPermission('pos')) {
+          showNotice('Tài khoản hiện tại chưa được cấp quyền xem hoá đơn.', 2800);
+          return;
+        }
         setSelectedReceiptId(matchingInvoice.id);
         showNotice(`Đã mở hoá đơn từ mã QR: ${matchingInvoice.id}`, 2500);
         return;
@@ -178,8 +182,14 @@ export function App() {
   const isOnline = useOnlineStatus();
 
   const visibleNavItems = useMemo(
-    () => NAV_ITEMS.filter((item) => !item.perm || store.hasPermission(item.perm)),
-    [store]
+    () =>
+      NAV_ITEMS.filter(
+        (item) =>
+          !item.perm ||
+          store.currentStaff.role === 'owner' ||
+          store.currentStaff.permissions.includes(item.perm)
+      ),
+    [store.currentStaff]
   );
 
   useEffect(() => {
@@ -189,7 +199,10 @@ export function App() {
     }
   }, [visibleNavItems, activeView]);
 
-  const lowStockCount = store.products.filter((p) => p.stock <= p.minStock).length;
+  const lowStockCount = useMemo(
+    () => store.products.filter((p) => p.stock <= p.minStock).length,
+    [store.products]
+  );
   const selectedReceipt: Invoice | null = selectedReceiptId
     ? store.invoices.find((i) => i.id === selectedReceiptId) ?? null
     : null;
@@ -297,6 +310,7 @@ export function App() {
   };
 
   const handleResetDemo = () => {
+    if (!store.hasPermission('reports')) return;
     store.resetDemoData();
     devices.resetHardwareSettings();
     setSelectedReceiptId(null);
@@ -307,6 +321,7 @@ export function App() {
   };
 
   const handleResetFreshStart = () => {
+    if (!store.hasPermission('reports')) return;
     store.resetForFreshStart();
     setSelectedReceiptId(null);
     setTransferQrSlip(null);
@@ -316,6 +331,7 @@ export function App() {
   };
 
   const handleResetBlankAll = () => {
+    if (!store.hasPermission('reports')) return;
     store.resetBlankAll();
     devices.resetHardwareSettings();
     setSelectedReceiptId(null);
@@ -329,6 +345,7 @@ export function App() {
   };
 
   const handleImportBackup = (jsonText: string): boolean => {
+    if (!store.hasPermission('reports')) return false;
     const ok = store.importBackupJson(jsonText);
     if (ok) {
       setSelectedReceiptId(null);
@@ -454,12 +471,16 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 font-mono-tabular pr-2 border-r border-slate-200">
-              <span>Hôm nay:</span>
-              <span className="font-semibold text-slate-900">{todaySummary.count} đơn</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-semibold text-teal-700">{formatVND(todaySummary.revenue)}</span>
-            </div>
+            {(store.hasPermission('pos') ||
+              store.hasPermission('reports') ||
+              store.hasPermission('cashbook')) && (
+              <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 font-mono-tabular pr-2 border-r border-slate-200">
+                <span>Hôm nay:</span>
+                <span className="font-semibold text-slate-900">{todaySummary.count} đơn</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-teal-700">{formatVND(todaySummary.revenue)}</span>
+              </div>
+            )}
 
             <button
               type="button"
@@ -575,15 +596,24 @@ export function App() {
               onOpenCameraScanner={() => setCameraModalOpen(true)}
               onOpenHardwareModal={() => setHardwareModalOpen(true)}
               onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
-              onOpenBankSettings={() => handleSelectView('reports')}
-              onToggleAutoEInvoice={(enabled) =>
-                store.updateEInvoiceConfig({
-                  ...store.eInvoiceConfig,
-                  autoIssueOnCheckout: enabled,
-                })
+              onOpenBankSettings={
+                store.hasPermission('reports') ? () => handleSelectView('reports') : undefined
               }
-              onOpenEInvoiceSettings={() => handleSelectView('einvoice')}
-              onOpenInventory={() => handleSelectView('inventory')}
+              onToggleAutoEInvoice={
+                store.hasPermission('einvoice')
+                  ? (enabled) =>
+                      store.updateEInvoiceConfig({
+                        ...store.eInvoiceConfig,
+                        autoIssueOnCheckout: enabled,
+                      })
+                  : undefined
+              }
+              onOpenEInvoiceSettings={
+                store.hasPermission('einvoice') ? () => handleSelectView('einvoice') : undefined
+              }
+              onOpenInventory={
+                store.hasPermission('inventory') ? () => handleSelectView('inventory') : undefined
+              }
               modalOpen={Boolean(
                 selectedReceipt ||
                   transferQrSlip ||
@@ -673,9 +703,7 @@ export function App() {
               onDeleteEntry={store.deleteCashbookEntry}
               onCheckInShift={store.checkInShift}
               onCloseShift={store.closeShift}
-              onUpdateOpeningCash={(amount) =>
-                store.updateSettings({ ...store.settings, openingCash: amount })
-              }
+              onUpdateOpeningCash={store.updateOpeningCash}
             />
           )}
 
@@ -732,7 +760,9 @@ export function App() {
               onNavigate={handleSelectView}
               onOpenHardwareModal={() => setHardwareModalOpen(true)}
               onOpenCameraScanner={() => setCameraModalOpen(true)}
-              onOpenResetModal={() => setResetModalOpen(true)}
+              onOpenResetModal={
+                store.hasPermission('reports') ? () => setResetModalOpen(true) : undefined
+              }
             />
           )}
         </main>
@@ -811,6 +841,7 @@ export function App() {
         currentStaff={store.currentStaff}
         onSwitchOperator={store.switchOperator}
         onOpenStaffAdmin={() => handleSelectView('staff')}
+        canManageStaff={store.hasPermission('staffAdmin')}
       />
 
       <CameraScannerModal
@@ -836,7 +867,7 @@ export function App() {
       <OfflineIndicator isOnline={isOnline} />
 
       {/* Reset Data Confirmation Modal */}
-      {resetModalOpen && (
+      {resetModalOpen && store.hasPermission('reports') && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"

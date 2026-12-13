@@ -13,6 +13,7 @@ interface OperatorSwitchModalProps {
     pin: string
   ) => { ok: true; staff: StaffMember } | { ok: false; message: string };
   onOpenStaffAdmin?: () => void;
+  canManageStaff?: boolean;
 }
 
 export function OperatorSwitchModal({
@@ -22,6 +23,7 @@ export function OperatorSwitchModal({
   currentStaff,
   onSwitchOperator,
   onOpenStaffAdmin,
+  canManageStaff = false,
 }: OperatorSwitchModalProps) {
   const [selectedId, setSelectedId] = useState(currentStaff.id);
   const [pin, setPin] = useState('');
@@ -164,7 +166,7 @@ export function OperatorSwitchModal({
                 }}
                 className="text-xs font-medium text-teal-700 hover:underline"
               >
-                Quản lý nhân viên &amp; ca
+                {canManageStaff ? 'Quản lý nhân viên & ca' : 'Check-in / Check-out ca'}
               </button>
             ) : (
               <span />

@@ -73,10 +73,10 @@ interface PosViewProps {
   onOpenCameraScanner: () => void;
   onOpenHardwareModal: () => void;
   onPrintTransferQr: (params: { amount: number; reference: string }) => void;
-  onOpenBankSettings: () => void;
-  onToggleAutoEInvoice: (enabled: boolean) => void;
-  onOpenEInvoiceSettings: () => void;
-  onOpenInventory: () => void;
+  onOpenBankSettings?: () => void;
+  onToggleAutoEInvoice?: (enabled: boolean) => void;
+  onOpenEInvoiceSettings?: () => void;
+  onOpenInventory?: () => void;
   modalOpen?: boolean;
 }
 
@@ -570,14 +570,16 @@ export function PosView({
               &ldquo;Món ngoài danh mục&rdquo; để bán nhanh ngay.
             </p>
             <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
-              <button
-                type="button"
-                onClick={onOpenInventory}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Thêm sản phẩm ở Kho hàng
-              </button>
+              {onOpenInventory && (
+                <button
+                  type="button"
+                  onClick={onOpenInventory}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Thêm sản phẩm ở Kho hàng
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1026,13 +1028,19 @@ export function PosView({
                 <p className="font-medium text-amber-800">
                   Chưa cấu hình tài khoản ngân hàng để tạo mã VietQR.
                 </p>
-                <button
-                  type="button"
-                  onClick={onOpenBankSettings}
-                  className="text-teal-800 font-semibold hover:underline"
-                >
-                  Đi tới Cài đặt tài khoản ngân hàng
-                </button>
+                {onOpenBankSettings ? (
+                  <button
+                    type="button"
+                    onClick={onOpenBankSettings}
+                    className="text-teal-800 font-semibold hover:underline"
+                  >
+                    Đi tới Cài đặt tài khoản ngân hàng
+                  </button>
+                ) : (
+                  <p className="text-amber-700">
+                    Vui lòng nhờ Chủ cửa hàng cài đặt tài khoản ngân hàng trong phần Báo cáo &amp; Cài đặt.
+                  </p>
+                )}
               </div>
             ))}
 
@@ -1100,20 +1108,22 @@ export function PosView({
                     </span>
                   </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={onOpenEInvoiceSettings}
-                  className="text-[11px] font-semibold text-teal-700 hover:underline whitespace-nowrap shrink-0"
-                >
-                  Cấu hình HĐĐT
-                </button>
+                {onOpenEInvoiceSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenEInvoiceSettings}
+                    className="text-[11px] font-semibold text-teal-700 hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Cấu hình HĐĐT
+                  </button>
+                )}
               </div>
               <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={eInvoiceConfig.autoIssueOnCheckout}
-                  onChange={(e) => onToggleAutoEInvoice(e.target.checked)}
-                  disabled={!eInvoiceConfig.sellerTaxCode}
+                  onChange={(e) => onToggleAutoEInvoice?.(e.target.checked)}
+                  disabled={!onToggleAutoEInvoice || !eInvoiceConfig.sellerTaxCode}
                   className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600 disabled:opacity-50"
                 />
                 <span>

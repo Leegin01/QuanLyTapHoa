@@ -244,6 +244,8 @@ export async function startServer(options: StartServerOptions = {}) {
     }
   });
 
+  const projectRoot = process.env.APP_ROOT_DIR || __dirname;
+
   app.post('/api/system/github-check', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -255,7 +257,7 @@ export async function startServer(options: StartServerOptions = {}) {
         typeof body.branch === 'string' && body.branch.trim()
           ? body.branch.trim()
           : 'main';
-      const result = await checkGitHubUpdate(__dirname, repo, branch);
+      const result = await checkGitHubUpdate(projectRoot, repo, branch);
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -277,7 +279,7 @@ export async function startServer(options: StartServerOptions = {}) {
         typeof body.branch === 'string' && body.branch.trim()
           ? body.branch.trim()
           : 'main';
-      const result = await applyGitHubUpdate(__dirname, repo, branch);
+      const result = await applyGitHubUpdate(projectRoot, repo, branch);
       res.status(result.ok ? 200 : 400).json(result);
     } catch (err) {
       res.status(400).json({
@@ -306,7 +308,7 @@ export async function startServer(options: StartServerOptions = {}) {
         typeof body.branch === 'string' && body.branch.trim()
           ? body.branch.trim()
           : 'main';
-      const result = await pushSourceToGitHub(__dirname, repo, branch);
+      const result = await pushSourceToGitHub(projectRoot, repo, branch);
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -319,7 +321,7 @@ export async function startServer(options: StartServerOptions = {}) {
 
   app.get('/api/system/source-zip', (_req, res) => {
     try {
-      const zipBuffer = createProjectSourceZip(__dirname);
+      const zipBuffer = createProjectSourceZip(projectRoot);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',

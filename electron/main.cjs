@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, session, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -26,6 +26,7 @@ async function bootEmbeddedServer() {
   process.env.NODE_ENV = 'production';
   process.env.ELECTRON_APP = '1';
   process.env.EMBEDDED_SERVER = '1';
+  process.env.APP_ROOT_DIR = rootDir;
   process.env.APP_DIST_DIR = distDir;
 
   const mod = await import(pathToFileURL(serverEntry).href);
@@ -108,7 +109,8 @@ app.whenReady().then(async () => {
     configureCounterHardwarePermissions();
     createWindow(appUrl);
   } catch (err) {
-    console.error('Khởi động ứng dụng Windows thất bại:', err);
+    const msg = err instanceof Error ? err.message : String(err);
+    dialog.showErrorBox('Không thể khởi động Quản Lý Tạp Hoá', msg);
     app.quit();
   }
 });

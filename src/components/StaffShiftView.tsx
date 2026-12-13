@@ -165,6 +165,7 @@ export function StaffShiftView({
         (d) =>
           d.type === 'payment' &&
           (d.paymentMethod ?? 'cash') === 'cash' &&
+          !d.note.startsWith('Hoàn trả') &&
           new Date(d.createdAt).getTime() >= shiftBoundaryTime
       )
       .reduce((s, d) => s + d.amount, 0);
@@ -201,6 +202,16 @@ export function StaffShiftView({
     cashbookEntries,
     shiftBoundaryTime,
   ]);
+
+  const visibleShiftClosings = useMemo(
+    () =>
+      canManageStaff
+        ? shiftClosings
+        : shiftClosings.filter((sc) => sc.staffId === currentStaff.id),
+    [canManageStaff, shiftClosings, currentStaff.id]
+  );
+
+  const canCheckInOut = canManageCashbook || canManageStaff;
 
   const parsedActual = Number(actualCashInput);
   const actualCashVal =
@@ -367,7 +378,7 @@ export function StaffShiftView({
       'Chênh lệch (đ)',
       'Ghi chú bàn giao',
     ];
-    const rows = shiftClosings.map((sc, idx) => [
+    const rows = visibleShiftClosings.map((sc, idx) => [
       idx + 1,
       sc.id,
       sc.shiftLabel || 'Ca làm việc',
@@ -394,7 +405,7 @@ export function StaffShiftView({
         [
           '',
           'TỔNG CỘNG',
-          `${shiftClosings.length} ca`,
+          `${visibleShiftClosings.length} ca`,
           '',
           '',
           '',
@@ -402,15 +413,15 @@ export function StaffShiftView({
           '',
           '',
           '',
-          shiftClosings.reduce((s, c) => s + c.cashSales, 0),
-          shiftClosings.reduce((s, c) => s + c.cashDebtCollected, 0),
-          shiftClosings.reduce((s, c) => s + c.cashOtherIncome, 0),
-          shiftClosings.reduce((s, c) => s + c.cashExpenses, 0),
-          shiftClosings.reduce((s, c) => s + (c.transferSales ?? 0), 0),
-          shiftClosings.reduce((s, c) => s + (c.creditSales ?? 0), 0),
+          visibleShiftClosings.reduce((s, c) => s + c.cashSales, 0),
+          visibleShiftClosings.reduce((s, c) => s + c.cashDebtCollected, 0),
+          visibleShiftClosings.reduce((s, c) => s + c.cashOtherIncome, 0),
+          visibleShiftClosings.reduce((s, c) => s + c.cashExpenses, 0),
+          visibleShiftClosings.reduce((s, c) => s + (c.transferSales ?? 0), 0),
+          visibleShiftClosings.reduce((s, c) => s + (c.creditSales ?? 0), 0),
           '',
           '',
-          shiftClosings.reduce((s, c) => s + c.difference, 0),
+          visibleShiftClosings.reduce((s, c) => s + c.difference, 0),
           '',
         ],
       ],
@@ -498,7 +509,9 @@ export function StaffShiftView({
                     Chưa Check-in ca làm việc
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Bấm &ldquo;Check-in vào ca&rdquo; trước khi mở két để ghi nhận giờ công và tiền bàn giao đầu ca.
+                    {canCheckInOut
+                      ? 'Bấm "Check-in vào ca" trước khi mở két để ghi nhận giờ công và tiền bàn giao đầu ca.'
+                      : 'Tài khoản hiện tại không có quyền mở két / chốt ca (chỉ Thu ngân hoặc Quản lý thực hiện).'}
                   </p>
                 </div>
               )}
@@ -508,7 +521,7 @@ export function StaffShiftView({
               {!activeShift ? (
                 <button
                   type="button"
-                  disabled={!canManageCashbook && !canManageStaff}
+                  disabled={!canCheckInOut}
                   onClick={openCheckInModal}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-45 whitespace-nowrap"
                 >
@@ -518,7 +531,7 @@ export function StaffShiftView({
               ) : (
                 <button
                   type="button"
-                  disabled={!canManageCashbook && !canManageStaff}
+                  disabled={!canCheckInOut}
                   onClick={openCheckOutModal}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap"
                 >
@@ -558,20 +571,18 @@ export function StaffShiftView({
         </div>
       </div>
 
-      {/* Staff Accounts & Permissions Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-wrap">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Danh sách nhân viên &amp; Phân quyền ({staffMembers.length})
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {canManageStaff
-                ? 'Tạo tài khoản thu ngân, thủ kho và giới hạn quyền huỷ đơn, sửa giá, xuất báo cáo.'
-                : 'Chỉ tài khoản Chủ cửa hàng hoặc có quyền Phân quyền nhân viên mới chỉnh sửa được bảng này.'}
-            </p>
-          </div>
-          {canManageStaff && (
+      {/* Staff Accounts & Permissions Table — visible ONLY to staffAdmin / Owner */}
+      {canManageStaff && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-wrap">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Danh sách nhân viên &amp; Phân quyền ({staffMembers.length})
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tạo tài khoản thu ngân, thủ kho và giới hạn quyền huỷ đơn, sửa giá, xuất báo cáo.
+              </p>
+            </div>
             <button
               type="button"
               onClick={openAddStaff}
@@ -580,64 +591,62 @@ export function StaffShiftView({
               <Plus className="w-3.5 h-3.5" />
               Thêm nhân viên
             </button>
-          )}
-        </div>
+          </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 text-xs font-medium text-slate-600">
-                <th className="py-2.5 px-4">Họ tên</th>
-                <th className="py-2.5 px-4">Vai trò</th>
-                <th className="py-2.5 px-4">Quyền được cấp</th>
-                <th className="py-2.5 px-4">Mã PIN</th>
-                <th className="py-2.5 px-4">Trạng thái</th>
-                {canManageStaff && <th className="py-2.5 px-4 text-right">Thao tác</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {staffMembers.map((m) => {
-                const isCurrent = m.id === currentStaff.id;
-                return (
-                  <tr key={m.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4">
-                      <p className="font-medium text-slate-900">
-                        {m.name}
-                        {isCurrent && (
-                          <span className="ml-2 text-xs font-medium text-teal-700">· Đang trực</span>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs font-medium text-slate-600">
+                  <th className="py-2.5 px-4">Họ tên</th>
+                  <th className="py-2.5 px-4">Vai trò</th>
+                  <th className="py-2.5 px-4">Quyền được cấp</th>
+                  <th className="py-2.5 px-4">Mã PIN</th>
+                  <th className="py-2.5 px-4">Trạng thái</th>
+                  <th className="py-2.5 px-4 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {staffMembers.map((m) => {
+                  const isCurrent = m.id === currentStaff.id;
+                  return (
+                    <tr key={m.id} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-4">
+                        <p className="font-medium text-slate-900">
+                          {m.name}
+                          {isCurrent && (
+                            <span className="ml-2 text-xs font-medium text-teal-700">· Đang trực</span>
+                          )}
+                        </p>
+                        <p className="text-xs text-slate-500 font-mono-tabular">
+                          {m.phone || 'Chưa nhập SĐT'}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-4 text-xs font-medium text-slate-700 whitespace-nowrap">
+                        {ROLE_LABELS[m.role]}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-600 max-w-md">
+                        {m.role === 'owner'
+                          ? 'Toàn quyền quản trị'
+                          : m.permissions.length > 0
+                            ? m.permissions.map((p) => PERMISSION_LABELS[p].label).join(' · ')
+                            : 'Không có quyền'}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs font-mono-tabular whitespace-nowrap">
+                        {m.pinHash ? (
+                          <span className="text-emerald-700 font-medium">Đã bảo vệ PIN</span>
+                        ) : (
+                          <span className="text-slate-400">Chưa đặt</span>
                         )}
-                      </p>
-                      <p className="text-xs text-slate-500 font-mono-tabular">
-                        {m.phone || 'Chưa nhập SĐT'}
-                      </p>
-                    </td>
-                    <td className="py-2.5 px-4 text-xs font-medium text-slate-700 whitespace-nowrap">
-                      {ROLE_LABELS[m.role]}
-                    </td>
-                    <td className="py-2.5 px-4 text-xs text-slate-600 max-w-md">
-                      {m.role === 'owner'
-                        ? 'Toàn quyền quản trị'
-                        : m.permissions.length > 0
-                          ? m.permissions.map((p) => PERMISSION_LABELS[p].label).join(' · ')
-                          : 'Không có quyền'}
-                    </td>
-                    <td className="py-2.5 px-4 text-xs font-mono-tabular whitespace-nowrap">
-                      {m.pinHash ? (
-                        <span className="text-emerald-700 font-medium">Đã bảo vệ PIN</span>
-                      ) : (
-                        <span className="text-slate-400">Chưa đặt</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-xs whitespace-nowrap">
-                      <span
-                        className={`font-medium ${
-                          m.active ? 'text-emerald-700' : 'text-red-600'
-                        }`}
-                      >
-                        {m.active ? 'Đang hoạt động' : 'Tạm khoá'}
-                      </span>
-                    </td>
-                    {canManageStaff && (
+                      </td>
+                      <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                        <span
+                          className={`font-medium ${
+                            m.active ? 'text-emerald-700' : 'text-red-600'
+                          }`}
+                        >
+                          {m.active ? 'Đang hoạt động' : 'Tạm khoá'}
+                        </span>
+                      </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -684,21 +693,23 @@ export function StaffShiftView({
                             ))}
                         </div>
                       </td>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Shift Check-in / Check-out History */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-wrap">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Lịch sử Check-in / Check-out ca làm việc ({shiftClosings.length})
+              {canManageStaff
+                ? `Lịch sử Check-in / Check-out ca làm việc (${visibleShiftClosings.length})`
+                : `Lịch sử Check-in / Check-out ca của tôi (${visibleShiftClosings.length})`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Lưu đầy đủ giờ vào ca, giờ ra ca, doanh thu theo ca và chênh lệch tiền mặt bàn giao
@@ -729,7 +740,7 @@ export function StaffShiftView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {shiftClosings.length === 0 ? (
+              {visibleShiftClosings.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
                     Chưa có biên bản Check-out ca nào. Hãy bấm &ldquo;Check-in vào ca&rdquo; và
@@ -737,7 +748,7 @@ export function StaffShiftView({
                   </td>
                 </tr>
               ) : (
-                shiftClosings.map((sc) => (
+                visibleShiftClosings.map((sc) => (
                   <tr key={sc.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-4 font-mono-tabular text-xs font-semibold text-slate-900">
                       {sc.id}
@@ -847,20 +858,25 @@ export function StaffShiftView({
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Nhân viên nhận ca
                 </label>
-                <select
-                  value={checkInStaffId}
-                  onChange={(e) => setCheckInStaffId(e.target.value)}
-                  disabled={!canManageStaff}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:bg-slate-50"
-                >
-                  {staffMembers
-                    .filter((m) => m.active)
-                    .map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name} ({ROLE_LABELS[m.role]})
-                      </option>
-                    ))}
-                </select>
+                {canManageStaff ? (
+                  <select
+                    value={checkInStaffId}
+                    onChange={(e) => setCheckInStaffId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    {staffMembers
+                      .filter((m) => m.active)
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({ROLE_LABELS[m.role]})
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <div className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md text-slate-800">
+                    {currentStaff.name} ({ROLE_LABELS[currentStaff.role]})
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1046,7 +1062,7 @@ export function StaffShiftView({
       )}
 
       {/* Add / Edit Staff & Permissions Modal */}
-      {staffModalOpen && (
+      {canManageStaff && staffModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"
