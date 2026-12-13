@@ -512,6 +512,7 @@ export async function checkPayOSPaymentStatus(orderCodeInput: number): Promise<{
   amountPaid: number;
   amountRemaining: number;
   publishedEvents: BankPaymentEvent[];
+  event: BankPaymentEvent | null;
 }> {
   const orderCode = Math.floor(Number(orderCodeInput));
   if (!Number.isFinite(orderCode) || orderCode <= 0) {
@@ -521,11 +522,13 @@ export async function checkPayOSPaymentStatus(orderCodeInput: number): Promise<{
   const client = createPayOSClient(true);
   const link = await client.paymentRequests.get(orderCode);
   const publishedEvents: BankPaymentEvent[] = [];
+  let latestEvent: BankPaymentEvent | null = null;
 
   if (link.status === 'PAID' && link.amountPaid > 0) {
     const latestTx = Array.isArray(link.transactions) ? link.transactions[0] : undefined;
-    const desc = latestTx?.description?.trim() || `TT-${orderCode}`;
-    const extractedRef = extractTransferReference(desc);
+    const rawDesc = latestTx?.description?.trim() || `TT-${orderCode}`;
+    const desc = rawDesc.includes(String(orderCode)) ? rawDesc : `${rawDesc} ${orderCode}`;
+    const extractedRef = extractTransferReference(rawDesc);
     const ev: BankPaymentEvent = {
       id: `payos-${link.id || latestTx?.reference || orderCode}`,
       amount: Math.round(latestTx?.amount || link.amountPaid),
@@ -536,6 +539,7 @@ export async function checkPayOSPaymentStatus(orderCodeInput: number): Promise<{
       provider: 'payos',
       receivedAt: latestTx?.transactionDateTime?.trim() || new Date().toISOString(),
     };
+    latestEvent = ev;
     const accepted = publishBankPaymentEvents([ev]);
     publishedEvents.push(...accepted);
   }
@@ -547,6 +551,7 @@ export async function checkPayOSPaymentStatus(orderCodeInput: number): Promise<{
     amountPaid: link.amountPaid,
     amountRemaining: link.amountRemaining,
     publishedEvents,
+    event: latestEvent,
   };
 }
 

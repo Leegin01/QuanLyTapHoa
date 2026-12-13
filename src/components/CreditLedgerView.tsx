@@ -58,11 +58,6 @@ interface CreditLedgerViewProps {
     skipSpeaker?: boolean;
   }) => void;
   recentBankPayments?: BankPaymentEvent[];
-  onSimulateBankPayment?: (opts: {
-    amount: number;
-    reference?: string;
-    bankName?: string;
-  }) => Promise<BankPaymentEvent | null>;
 }
 
 export function CreditLedgerView({
@@ -77,7 +72,6 @@ export function CreditLedgerView({
   onPrintTransferQr,
   onPaymentCollected,
   recentBankPayments = [],
-  onSimulateBankPayment,
 }: CreditLedgerViewProps) {
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'owing' | 'settled'>('all');
@@ -99,7 +93,6 @@ export function CreditLedgerView({
   const [payQrSessionStartIso, setPayQrSessionStartIso] = useState<string>(() =>
     new Date().toISOString()
   );
-  const [simulatingDebtQr, setSimulatingDebtQr] = useState(false);
 
   const storeBankAccounts = useMemo(() => getStoreBankAccounts(settings), [settings]);
   const activePayAccount = useMemo(
@@ -838,24 +831,6 @@ export function CreditLedgerView({
                     <Printer className="w-3.5 h-3.5" />
                     In phiếu QR thu nợ ({formatVND(parsedPayAmount)})
                   </button>
-                  {onSimulateBankPayment && !matchedPayBankPayment && (
-                    <button
-                      type="button"
-                      disabled={simulatingDebtQr}
-                      onClick={() => {
-                        setSimulatingDebtQr(true);
-                        void onSimulateBankPayment({
-                          amount: parsedPayAmount,
-                          reference: `TRA-NO-${payingCustomer.id.toUpperCase()}`,
-                          bankName: activePayAccount.bankName || activeQrMeta.shortLabel,
-                        }).finally(() => setSimulatingDebtQr(false));
-                      }}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {simulatingDebtQr ? 'Đang báo nhận tiền...' : 'Giả lập nhận tiền QR thu nợ'}
-                    </button>
-                  )}
                 </div>
               )}
 

@@ -439,3 +439,26 @@ export async function speakPaymentAnnouncement(params: {
     return { chimePlayed, speechPlayed, engineUsed };
   });
 }
+
+export function isIntegratedExternalSpeakerActive(opts: {
+  hasIntegratedExternalSpeaker: boolean;
+  speakerWebhookEnabled: boolean;
+  speakerWebhookUrl: string;
+}): boolean {
+  return (
+    Boolean(opts.hasIntegratedExternalSpeaker) ||
+    (Boolean(opts.speakerWebhookEnabled) && Boolean((opts.speakerWebhookUrl || '').trim()))
+  );
+}
+
+export function shouldAutoMuteSystemSpeaker(opts: {
+  hasIntegratedExternalSpeaker: boolean;
+  autoMuteSystemSpeakerWhenIntegrated: boolean;
+  speakerWebhookEnabled: boolean;
+  speakerWebhookUrl: string;
+}): boolean {
+  return (
+    Boolean(opts.autoMuteSystemSpeakerWhenIntegrated) &&
+    isIntegratedExternalSpeakerActive(opts)
+  );
+}

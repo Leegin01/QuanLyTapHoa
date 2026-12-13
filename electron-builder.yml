@@ -10,6 +10,7 @@ files:
   - dist-electron/**/*
   - electron/**/*
   - build/icon.ico
+  - build/icon.png
   - package.json
   - "!node_modules/**/*"
 win:

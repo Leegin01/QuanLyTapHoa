@@ -36,7 +36,7 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Install Electron packager tools
-        run: npm install --no-save --no-audit --no-fund electron electron-builder
+        run: npm install --no-save --no-audit --no-fund electron "electron-builder@^26.18.0"
 
       - name: Read app version
         id: pkg

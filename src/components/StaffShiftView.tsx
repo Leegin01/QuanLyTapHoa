@@ -51,6 +51,7 @@ interface StaffShiftViewProps {
   cashbookEntries: CashbookEntry[];
   settings: StoreSettings;
   onOpenSwitchModal: () => void;
+  onLogout?: () => void;
   onCheckInShift: (params: {
     staffId?: string;
     shiftLabel?: string;
@@ -103,6 +104,7 @@ export function StaffShiftView({
   cashbookEntries,
   settings,
   onOpenSwitchModal,
+  onLogout,
   onCheckInShift,
   onCloseShift,
   onAddStaffMember,
@@ -488,6 +490,16 @@ export function StaffShiftView({
               <ShieldCheck className="w-3.5 h-3.5" />
               Đổi nhân viên / Khoá ca
             </button>
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Đăng xuất
+              </button>
+            )}
           </div>
         </div>
 

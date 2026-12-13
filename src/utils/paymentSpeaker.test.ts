@@ -4,11 +4,14 @@ import {
   amountToVietnameseWords,
   buildSpeechAudioUrl,
   formatSpeakerAnnouncement,
+  isIntegratedExternalSpeakerActive,
   pickVietnameseVoice,
+  shouldAutoMuteSystemSpeaker,
 } from './paymentSpeaker';
 import { findMatchingBankPayment, extractTransferReferenceClient } from './bankPaymentMatch';
 import { parseBankWebhookPayload, extractTransferReference } from '../../server/bankPayment';
 import { mergeProductCategories } from '../types/store';
+import { hashStaffPin, isValidPinInput, verifyStaffPin } from './pinHash';
 
 test('amountToVietnameseWords converts Vietnamese currency figures accurately', () => {
   assert.equal(amountToVietnameseWords(0), 'không');
@@ -148,3 +151,55 @@ test('mergeProductCategories preserves custom manual categories and keeps Khac l
   assert.equal(merged.filter((c) => c.toLowerCase() === 'đồ gia dụng').length, 1);
   assert.equal(merged[merged.length - 1], 'Khác');
 });
+
+test('shouldAutoMuteSystemSpeaker automatically mutes system speaker when integrated external speaker is active', () => {
+  assert.equal(
+    isIntegratedExternalSpeakerActive({
+      hasIntegratedExternalSpeaker: false,
+      speakerWebhookEnabled: false,
+      speakerWebhookUrl: '',
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoMuteSystemSpeaker({
+      hasIntegratedExternalSpeaker: true,
+      autoMuteSystemSpeakerWhenIntegrated: true,
+      speakerWebhookEnabled: false,
+      speakerWebhookUrl: '',
+    }),
+    true
+  );
+  assert.equal(
+    shouldAutoMuteSystemSpeaker({
+      hasIntegratedExternalSpeaker: false,
+      autoMuteSystemSpeakerWhenIntegrated: true,
+      speakerWebhookEnabled: true,
+      speakerWebhookUrl: 'http://192.168.1.210/speak',
+    }),
+    true
+  );
+  assert.equal(
+    shouldAutoMuteSystemSpeaker({
+      hasIntegratedExternalSpeaker: true,
+      autoMuteSystemSpeakerWhenIntegrated: false,
+      speakerWebhookEnabled: false,
+      speakerWebhookUrl: '',
+    }),
+    false
+  );
+});
+
+test('PIN validation and verification work for owner and staff login accounts', () => {
+  assert.equal(isValidPinInput('1234'), true);
+  assert.equal(isValidPinInput('123456'), true);
+  assert.equal(isValidPinInput('123'), false);
+  assert.equal(isValidPinInput('abcd'), false);
+
+  const hash = hashStaffPin('st-owner', '2580');
+  assert.ok(hash.length === 64);
+  assert.equal(verifyStaffPin('st-owner', '2580', hash), true);
+  assert.equal(verifyStaffPin('st-owner', '9999', hash), false);
+  assert.equal(verifyStaffPin('st-cashier-1', '2580', hash), false);
+});
+

@@ -76,7 +76,10 @@ interface PosViewProps {
     buyerAddress?: string;
     buyerEmail?: string;
   }) => Invoice | null;
-  onReceiptCreated: (invoice: Invoice, opts?: { skipSpeaker?: boolean }) => void;
+  onReceiptCreated: (
+    invoice: Invoice,
+    opts?: { skipSpeaker?: boolean; forcePrint?: boolean }
+  ) => void;
   onOpenCameraScanner: () => void;
   onOpenHardwareModal: () => void;
   onPrintTransferQr: (params: { amount: number; reference: string; accountId?: string }) => void;
@@ -85,14 +88,15 @@ interface PosViewProps {
   onOpenEInvoiceSettings?: () => void;
   onOpenInventory?: () => void;
   speakerEnabled?: boolean;
+  systemSpeakerAutoMuted?: boolean;
   onToggleSpeaker?: (enabled: boolean) => void;
+  autoCheckoutAndPrintOnBankPayment?: boolean;
+  onToggleAutoCheckoutAndPrint?: (enabled: boolean) => void;
+  consumedBankEventIds?: string[];
+  onConsumeBankEvent?: (eventId: string) => void;
+  hasAnnouncedBankEvent?: (eventId: string) => boolean;
   onAnnounceTransferAmount?: (params: { amount: number; reference: string }) => void;
   recentBankPayments?: BankPaymentEvent[];
-  onSimulateBankPayment?: (opts: {
-    amount: number;
-    reference?: string;
-    bankName?: string;
-  }) => Promise<BankPaymentEvent | null>;
   modalOpen?: boolean;
   hideCameraScanner?: boolean;
   hidAutoBurstFlush?: boolean;
@@ -140,10 +144,15 @@ export function PosView({
   onOpenEInvoiceSettings,
   onOpenInventory,
   speakerEnabled = true,
+  systemSpeakerAutoMuted = false,
   onToggleSpeaker,
+  autoCheckoutAndPrintOnBankPayment = true,
+  onToggleAutoCheckoutAndPrint,
+  consumedBankEventIds = [],
+  onConsumeBankEvent,
+  hasAnnouncedBankEvent,
   onAnnounceTransferAmount,
   recentBankPayments = [],
-  onSimulateBankPayment,
   modalOpen = false,
   hideCameraScanner = false,
   hidAutoBurstFlush = true,
@@ -190,7 +199,6 @@ export function PosView({
   // Stable pre-checkout QR reference (refreshed after each sale)
   const [draftRef, setDraftRef] = useState(() => `TT-${Math.floor(1000 + Math.random() * 9000)}`);
   const [qrSessionStartIso, setQrSessionStartIso] = useState<string>(() => new Date().toISOString());
-  const [simulatingTransfer, setSimulatingTransfer] = useState(false);
   const [selectedBankId, setSelectedBankId] = useState<string>('');
   const [payosQr, setPayosQr] = useState<PayOSDynamicQrResult | null>(null);
   const [payosLoading, setPayosLoading] = useState(false);
@@ -297,24 +305,37 @@ export function PosView({
 
   const totalAmount = Math.max(0, subtotal - parsedDiscount);
 
+  const unconsumedBankPayments = useMemo(() => {
+    if (consumedBankEventIds.length === 0) return recentBankPayments;
+    const consumedSet = new Set(consumedBankEventIds);
+    return recentBankPayments.filter((ev) => !consumedSet.has(ev.id));
+  }, [recentBankPayments, consumedBankEventIds]);
+
   const matchedBankPayment = useMemo(() => {
-    if (paymentMethod !== 'transfer' || totalAmount <= 0 || recentBankPayments.length === 0) {
+    if (paymentMethod !== 'transfer' || totalAmount <= 0 || unconsumedBankPayments.length === 0) {
       return null;
     }
     if (payosQr) {
-      const byOrderCode = findMatchingBankPayment(recentBankPayments, {
+      const byOrderCode = findMatchingBankPayment(unconsumedBankPayments, {
         amount: totalAmount,
         reference: String(payosQr.orderCode),
         sinceIso: qrSessionStartIso,
       });
       if (byOrderCode) return byOrderCode;
     }
-    return findMatchingBankPayment(recentBankPayments, {
+    return findMatchingBankPayment(unconsumedBankPayments, {
       amount: totalAmount,
       reference: draftRef,
       sinceIso: qrSessionStartIso,
     });
-  }, [paymentMethod, totalAmount, recentBankPayments, draftRef, qrSessionStartIso, payosQr]);
+  }, [
+    paymentMethod,
+    totalAmount,
+    unconsumedBankPayments,
+    draftRef,
+    qrSessionStartIso,
+    payosQr,
+  ]);
 
   const cartLinesRef = useRef(cartLines);
   cartLinesRef.current = cartLines;
@@ -388,7 +409,7 @@ export function PosView({
     const orderCode = payosQr.orderCode;
     const interval = window.setInterval(() => {
       void onCheckPayOSStatusRef.current?.(orderCode);
-    }, 3500);
+    }, 2500);
 
     return () => {
       window.clearInterval(interval);
@@ -400,9 +421,15 @@ export function PosView({
   const changeAmount =
     paymentMethod === 'cash' ? Math.max(0, effectiveCashPaid - totalAmount) : 0;
 
-  const handleCheckoutRef = useRef<() => void>(() => {});
+  const handleCheckoutRef = useRef<
+    (opts?: { forcePrint?: boolean; bankEvent?: BankPaymentEvent }) => void
+  >(() => {});
+  const autoCheckedOutEventIdsRef = useRef<Set<string>>(new Set());
 
-  const handleCheckout = () => {
+  const handleCheckout = (checkoutOpts?: {
+    forcePrint?: boolean;
+    bankEvent?: BankPaymentEvent;
+  }) => {
     setErrorMsg('');
     if (cartLines.length === 0) {
       setErrorMsg('Vui lòng chọn ít nhất một sản phẩm vào đơn hàng.');
@@ -464,7 +491,14 @@ export function PosView({
     });
 
     if (invoice) {
-      const alreadyAnnouncedViaQrWebhook = Boolean(matchedBankPayment);
+      const bankEventUsed = checkoutOpts?.bankEvent ?? matchedBankPayment;
+      const alreadyAnnouncedViaQrWebhook = Boolean(
+        bankEventUsed &&
+          (hasAnnouncedBankEvent ? hasAnnouncedBankEvent(bankEventUsed.id) : speakerEnabled)
+      );
+      if (bankEventUsed) {
+        onConsumeBankEvent?.(bankEventUsed.id);
+      }
       setCashInput('');
       setDiscountInput('');
       setDiscountMode('vnd');
@@ -481,12 +515,34 @@ export function PosView({
       setPreferStaticQr(false);
       setDraftRef(`TT-${Math.floor(1000 + Math.random() * 9000)}`);
       setQrSessionStartIso(new Date().toISOString());
-      onReceiptCreated(invoice, { skipSpeaker: alreadyAnnouncedViaQrWebhook });
+      onReceiptCreated(invoice, {
+        skipSpeaker: alreadyAnnouncedViaQrWebhook,
+        forcePrint: Boolean(checkoutOpts?.forcePrint),
+      });
       window.setTimeout(() => searchInputRef.current?.focus(), 60);
     }
   };
 
   handleCheckoutRef.current = handleCheckout;
+
+  useEffect(() => {
+    if (
+      !autoCheckoutAndPrintOnBankPayment ||
+      paymentMethod !== 'transfer' ||
+      !matchedBankPayment ||
+      cartLinesRef.current.length === 0
+    ) {
+      return;
+    }
+    if (autoCheckedOutEventIdsRef.current.has(matchedBankPayment.id)) {
+      return;
+    }
+    autoCheckedOutEventIdsRef.current.add(matchedBankPayment.id);
+    handleCheckoutRef.current({
+      forcePrint: true,
+      bankEvent: matchedBankPayment,
+    });
+  }, [autoCheckoutAndPrintOnBankPayment, paymentMethod, matchedBankPayment]);
 
   const anyModalOpenRef = useRef(false);
   anyModalOpenRef.current = modalOpen || customModalOpen || quickCustomerOpen;
@@ -1477,15 +1533,18 @@ export function PosView({
                         </p>
                         <p className="text-[11px] text-emerald-800 truncate font-mono-tabular">
                           ND: {matchedBankPayment.reference || draftRef}
+                          {autoCheckoutAndPrintOnBankPayment
+                            ? ' · Đang tự phát loa & in bill...'
+                            : ''}
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
-                      onClick={handleCheckout}
+                      onClick={() => handleCheckout({ forcePrint: true })}
                       className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800 shrink-0 whitespace-nowrap"
                     >
-                      Chốt đơn ngay
+                      Chốt đơn &amp; In bill
                     </button>
                   </div>
                 )}
@@ -1528,7 +1587,7 @@ export function PosView({
                       {checkingPayos ? 'Đang kiểm tra...' : 'Kiểm tra tiền về'}
                     </button>
                   )}
-                  {onAnnounceTransferAmount && (
+                  {onAnnounceTransferAmount && !systemSpeakerAutoMuted && (
                     <button
                       type="button"
                       disabled={totalAmount <= 0}
@@ -1543,27 +1602,6 @@ export function PosView({
                     >
                       <Volume2 className="w-3.5 h-3.5 text-teal-700" />
                       Đọc loa
-                    </button>
-                  )}
-                  {onSimulateBankPayment && !matchedBankPayment && totalAmount > 0 && (
-                    <button
-                      type="button"
-                      disabled={simulatingTransfer}
-                      onClick={() => {
-                        setSimulatingTransfer(true);
-                        void onSimulateBankPayment({
-                          amount: totalAmount,
-                          reference: payosQr ? String(payosQr.orderCode) : draftRef,
-                          bankName:
-                            (payosQr ? 'PayOS VietQR' : undefined) ||
-                            activeTransferAccount?.bankName ||
-                            activeQrMeta.shortLabel,
-                        }).finally(() => setSimulatingTransfer(false));
-                      }}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50 transition-colors"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {simulatingTransfer ? 'Đang báo nhận tiền...' : 'Giả lập khách đã quét QR'}
                     </button>
                   )}
                 </div>
@@ -1596,16 +1634,33 @@ export function PosView({
                     </div>
                   </div>
                 )}
-                {onToggleSpeaker && (
-                  <label className="flex items-center justify-between text-[11px] text-slate-600 pt-1 border-t border-slate-200 cursor-pointer">
-                    <span>Tự động đọc loa thông báo khi chốt đơn chuyển khoản</span>
+                {onToggleAutoCheckoutAndPrint && (
+                  <label className="flex items-center justify-between text-[11px] text-teal-900 font-medium pt-1 border-t border-slate-200 cursor-pointer">
+                    <span>Tự động chốt đơn &amp; in bill ngay khi nhận tiền</span>
                     <input
                       type="checkbox"
-                      checked={speakerEnabled}
-                      onChange={(e) => onToggleSpeaker(e.target.checked)}
+                      checked={autoCheckoutAndPrintOnBankPayment}
+                      onChange={(e) => onToggleAutoCheckoutAndPrint(e.target.checked)}
                       className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
                     />
                   </label>
+                )}
+                {systemSpeakerAutoMuted ? (
+                  <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5">
+                    Đã bật loa tích hợp sẵn thông báo tiền về — loa trên hệ thống đã tự động tắt.
+                  </p>
+                ) : (
+                  onToggleSpeaker && (
+                    <label className="flex items-center justify-between text-[11px] text-slate-600 pt-1 border-t border-slate-200 cursor-pointer">
+                      <span>Tự động đọc loa thông báo khi nhận tiền chuyển khoản</span>
+                      <input
+                        type="checkbox"
+                        checked={speakerEnabled}
+                        onChange={(e) => onToggleSpeaker(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                      />
+                    </label>
+                  )
                 )}
               </div>
             ) : (
@@ -1812,7 +1867,7 @@ export function PosView({
 
           <button
             type="button"
-            onClick={handleCheckout}
+            onClick={() => handleCheckout()}
             disabled={cartLines.length === 0}
             className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors"
           >

@@ -114,7 +114,7 @@ export function GuideView({
           'Khi bấm chốt đơn (hoặc thu nợ khách hàng), Loa thông báo tự động phát "Ting-Ting" và đọc to "Đã nhận thanh toán ... đồng" qua loa máy tính, Bluetooth hoặc Loa Wi-Fi / LAN.',
         ],
         tips: [
-          'Bạn có thể tuỳ chỉnh câu đọc loa, tốc độ, âm lượng, chế độ "Chỉ khi chuyển khoản / Mọi đơn" và URL loa Wi-Fi rời trong mục Thiết bị quầy -> Loa nhận tiền.',
+          'Nếu cửa hàng đã dùng loa tích hợp sẵn thông báo tiền về (TingBox / Loa ngân hàng / Loa Wi-Fi), bật tuỳ chọn tương ứng trong Thiết bị quầy -> Loa nhận tiền để loa hệ thống tự động tắt.',
           'Số tiền trên mã QR tự động thay đổi theo giảm giá và số lượng trong giỏ hàng.',
         ],
         actionLabel: 'Mở Quầy bán hàng',
@@ -201,13 +201,14 @@ export function GuideView({
         id: 'staff-shift',
         category: 'staff',
         number: '08',
-        title: 'Phân quyền nhân viên, Khoá PIN & Check-in / Check-out ca',
+        title: 'Đăng nhập Chủ/Nhân viên, Khoá PIN & Check-in / Check-out ca',
         summary:
-          'Tạo tài khoản riêng cho Chủ tiệm, Thu ngân, Thủ kho với mã PIN bảo mật và chấm công Check-in / Check-out ca bàn giao tiền két.',
+          'Đăng nhập riêng cho Chủ cửa hàng và Nhân viên (Thu ngân, Thủ kho) với mã PIN bảo mật, phân quyền chi tiết và chấm công ca làm.',
         steps: [
-          'Vào "Nhân viên & Ca" · Chủ cửa hàng bấm "Thêm nhân viên" để chọn vai trò (Thu ngân, Thủ kho, Quản lý), tích chọn từng quyền được phép và đặt mã PIN 4–6 số.',
-          'Trước khi bắt đầu bán, nhân viên bấm "Check-in vào ca" (trên thanh đầu trang hoặc trong mục Nhân viên & Ca) để chọn ca (Ca Sáng, Ca Chiều, Ca Tối, Ca Đêm, Ca Cả ngày hoặc tên tuỳ chỉnh) và xác nhận tiền mặt đầu ca.',
-          'Khi giao ca hoặc đổi người trực, bấm tên nhân viên trên thanh tiêu đề góc phải để chuyển tài khoản (yêu cầu nhập đúng PIN nếu đã đặt PIN).',
+          'Khi mở phần mềm, chọn tab "Chủ cửa hàng" hoặc "Nhân viên", chọn đúng tài khoản và nhập mã PIN (nếu đã cài) để đăng nhập.',
+          'Vào "Nhân viên & Ca" · Chủ cửa hàng bấm "Thêm nhân viên" để tạo tài khoản Thu ngân, Thủ kho, cấp từng quyền và cài mã PIN 4–6 số (cả cho Chủ cửa hàng).',
+          'Trước khi bắt đầu bán, nhân viên bấm "Check-in vào ca" (trên thanh đầu trang hoặc trong mục Nhân viên & Ca) để chọn ca và xác nhận tiền mặt đầu ca.',
+          'Khi giao ca hoặc rời quầy, bấm tên nhân viên để đổi tài khoản hoặc bấm "Đăng xuất" ở góc trên để khoá về màn hình đăng nhập.',
           'Kết thúc ca, bấm "Check-out & Chốt ca" để ghi nhận thời lượng ca, doanh thu trong ca, chênh lệch két và xuất CSV lịch sử ca.',
         ],
         tips: [

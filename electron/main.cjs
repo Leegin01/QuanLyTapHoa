@@ -179,14 +179,20 @@ function configureCounterHardwarePermissions() {
 }
 
 function createWindow(appUrl) {
-  const iconPath = path.join(app.getAppPath(), 'build', 'icon.ico');
+  const icoPath = path.join(app.getAppPath(), 'build', 'icon.ico');
+  const pngPath = path.join(app.getAppPath(), 'build', 'icon.png');
+  const iconPath = fs.existsSync(icoPath)
+    ? icoPath
+    : fs.existsSync(pngPath)
+      ? pngPath
+      : undefined;
   mainWindow = new BrowserWindow({
     width: 1366,
     height: 820,
     minWidth: 1024,
     minHeight: 680,
     title: 'Quản Lý Tạp Hoá',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: iconPath,
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
     webPreferences: {

@@ -34,6 +34,7 @@ if ($CreateCertOnly) {
   if ($OutCerPath) {
     Export-Certificate -Cert $cert -FilePath $OutCerPath | Out-Null
   }
+  Remove-Item -Path "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue
   Write-Output $tempPass
   exit 0
 }
@@ -62,7 +63,11 @@ if (-not (Test-Path $ReleaseDir)) {
   throw "Khong tim thay thu muc release: $ReleaseDir"
 }
 
-$exeFiles = Get-ChildItem -Path $ReleaseDir -Filter "*.exe" -File
+$exeFiles = @(Get-ChildItem -Path $ReleaseDir -Filter "*.exe" -File)
+$unpackedExe = Join-Path $ReleaseDir "win-unpacked\QuanLyTapHoa.exe"
+if (Test-Path $unpackedExe) {
+  $exeFiles += Get-Item -Path $unpackedExe
+}
 if ($exeFiles.Count -eq 0) {
   throw "Khong co file .exe nao trong $ReleaseDir de ky so."
 }
@@ -90,6 +95,7 @@ if ($PfxPath -and (Test-Path $PfxPath)) {
 
   Export-PfxCertificate -Cert $cert -FilePath $tempCertPath -Password $securePass | Out-Null
   Export-Certificate -Cert $cert -FilePath $publicCerPath | Out-Null
+  Remove-Item -Path "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue
 
   $PfxPath = $tempCertPath
   $PfxPassword = $tempPass
@@ -105,13 +111,23 @@ if ($PfxPath -and (Test-Path $PfxPath)) {
   foreach ($file in $exeFiles) {
     Write-Host "Dang ky so SHA-256 cho: $($file.Name)"
     if ($signTool) {
-      $args = @("sign", "/fd", "SHA256", "/f", $PfxPath, "/tr", $TimestampUrl, "/td", "SHA256", "/v", $file.FullName)
+      $tsArgs = @("sign", "/fd", "SHA256", "/f", $PfxPath)
       if ($PfxPassword) {
-        $args = @("sign", "/fd", "SHA256", "/f", $PfxPath, "/p", $PfxPassword, "/tr", $TimestampUrl, "/td", "SHA256", "/v", $file.FullName)
+        $tsArgs += @("/p", $PfxPassword)
       }
-      & $signTool @args
+      $tsArgs += @("/tr", $TimestampUrl, "/td", "SHA256", $file.FullName)
+      & $signTool @tsArgs 2>&1 | Out-Null
       if ($LASTEXITCODE -ne 0) {
-        throw "signtool that bai tren $($file.Name) voi ma loi $LASTEXITCODE"
+        Write-Host "  (May chu timestamp khong phan hoi, dang ky so noi bo khong timestamp...)"
+        $noTsArgs = @("sign", "/fd", "SHA256", "/f", $PfxPath)
+        if ($PfxPassword) {
+          $noTsArgs += @("/p", $PfxPassword)
+        }
+        $noTsArgs += $file.FullName
+        & $signTool @noTsArgs
+        if ($LASTEXITCODE -ne 0) {
+          throw "signtool that bai tren $($file.Name) voi ma loi $LASTEXITCODE"
+        }
       }
     } else {
       if (-not $signCert) {
@@ -122,9 +138,13 @@ if ($PfxPath -and (Test-Path $PfxPath)) {
       if (-not $signCert) {
         throw "Khong tim thay private key trong file .pfx"
       }
+      $res = $null
       try {
-        $res = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $signCert -HashAlgorithm SHA256 -TimestampServer $TimestampUrl
+        $res = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $signCert -HashAlgorithm SHA256 -TimestampServer $TimestampUrl -ErrorAction Stop
       } catch {
+        $res = $null
+      }
+      if (-not $res -or $res.Status -eq "UnknownError") {
         $res = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $signCert -HashAlgorithm SHA256
       }
       if ($res.Status -eq "UnknownError") {

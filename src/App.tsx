@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   FileCheck2,
+  LogOut,
   Menu,
   Package,
   Printer,
@@ -28,6 +29,7 @@ import { GuideView } from './components/GuideView';
 import { HardwareModal, type HardwareTab } from './components/HardwareModal';
 import { InventoryView } from './components/InventoryView';
 import { InvoicesView } from './components/InvoicesView';
+import { LoginScreen } from './components/LoginScreen';
 import { OperatorSwitchModal } from './components/OperatorSwitchModal';
 import { PosView } from './components/PosView';
 import { ReceiptModal } from './components/ReceiptModal';
@@ -74,8 +76,22 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   guide: 'Hướng dẫn sử dụng phần mềm',
 };
 
+const AUTH_SESSION_STORAGE_KEY = 'quan_ly_tap_hoa_auth_staff_id';
+
+function readAuthStaffSession(): string | null {
+  try {
+    const val = sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function App() {
   const [activeView, setActiveView] = useState<ActiveView>('pos');
+  const [authenticatedStaffId, setAuthenticatedStaffId] = useState<string | null>(
+    readAuthStaffSession
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [transferQrSlip, setTransferQrSlip] = useState<{
@@ -120,6 +136,73 @@ export function App() {
 
   const store = useStoreState();
 
+  const isAuthenticated = useMemo(
+    () =>
+      Boolean(
+        authenticatedStaffId &&
+          store.staffMembers.some((m) => m.id === authenticatedStaffId && m.active)
+      ),
+    [authenticatedStaffId, store.staffMembers]
+  );
+  const isAuthenticatedRef = useRef(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
+
+  useEffect(() => {
+    if (isAuthenticated && store.currentStaff.id) {
+      try {
+        sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, store.currentStaff.id);
+      } catch {
+        // Ignore storage error
+      }
+      if (authenticatedStaffId !== store.currentStaff.id) {
+        setAuthenticatedStaffId(store.currentStaff.id);
+      }
+    }
+  }, [isAuthenticated, store.currentStaff.id, authenticatedStaffId]);
+
+  const handleLogin = useCallback(
+    (staffId: string, pin: string) => {
+      const res = store.switchOperator(staffId, pin);
+      if (!res.ok) return res;
+      try {
+        sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, res.staff.id);
+      } catch {
+        // Ignore storage error
+      }
+      setAuthenticatedStaffId(res.staff.id);
+      const firstPermitted = NAV_ITEMS.find(
+        (item) =>
+          !item.perm ||
+          res.staff.role === 'owner' ||
+          res.staff.permissions.includes(item.perm)
+      );
+      if (firstPermitted) {
+        setActiveView(firstPermitted.id);
+      }
+      setExternalScanNotice('');
+      return res;
+    },
+    [store]
+  );
+
+  const handleLogout = useCallback(() => {
+    try {
+      sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    setAuthenticatedStaffId(null);
+    setMobileMenuOpen(false);
+    setSelectedReceiptId(null);
+    setTransferQrSlip(null);
+    setHardwareModalOpen(false);
+    setCameraModalOpen(false);
+    setResetModalOpen(false);
+    setOperatorModalOpen(false);
+    setWindowsModalOpen(false);
+    setExternalScanNotice('');
+  }, []);
+
   const todaySummary = useMemo(() => {
     const todayStr = new Date().toDateString();
     const todayOrders = store.invoices.filter(
@@ -133,6 +216,7 @@ export function App() {
 
   const handleGlobalBarcodeScan = useCallback(
     (rawCode: string) => {
+      if (!isAuthenticatedRef.current) return;
       const code = rawCode.trim();
       if (!code) return;
 
@@ -264,7 +348,10 @@ export function App() {
     setTransferQrSlip(null);
   };
 
-  const handleReceiptCreated = (invoice: Invoice, opts?: { skipSpeaker?: boolean }) => {
+  const handleReceiptCreated = (
+    invoice: Invoice,
+    opts?: { skipSpeaker?: boolean; forcePrint?: boolean }
+  ) => {
     setTransferQrSlip(null);
     setSelectedReceiptId(invoice.id);
     if (store.eInvoiceConfig.autoIssueOnCheckout || invoice.buyerTaxCode) {
@@ -288,6 +375,7 @@ export function App() {
       });
     }
     const shouldAutoPrint =
+      Boolean(opts?.forcePrint) ||
       devices.hardware.autoPrintOnCheckout ||
       (invoice.paymentMethod === 'transfer' && devices.hardware.autoPrintTransferQr);
     if (shouldAutoPrint) {
@@ -295,13 +383,25 @@ export function App() {
         void devices.printInvoiceDirect(invoice, store.settings).then((outcome) => {
           if (outcome.mode === 'pdf') {
             showNotice(
-              outcome.fallbackFromThermal
-                ? `Máy in nhiệt ngắt kết nối — đã tự động lưu tệp PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`
-                : `Chưa kết nối máy in — đã tự động lưu tệp PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`,
+              opts?.forcePrint
+                ? `Đã nhận chuyển khoản — tự động chốt đơn & lưu bill PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`
+                : outcome.fallbackFromThermal
+                  ? `Máy in nhiệt ngắt kết nối — đã tự động lưu tệp PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`
+                  : `Chưa kết nối máy in — đã tự động lưu tệp PDF ${outcome.filename ?? `${invoice.id}.pdf`}.`,
               3800
             );
           } else if (outcome.mode === 'escpos') {
-            showNotice(`Đã tự động in hoá đơn ${invoice.id} ra máy in nhiệt.`, 2600);
+            showNotice(
+              opts?.forcePrint
+                ? `Đã nhận chuyển khoản — tự động phát loa & in bill ${invoice.id} ra máy in nhiệt.`
+                : `Đã tự động in hoá đơn ${invoice.id} ra máy in nhiệt.`,
+              3000
+            );
+          } else if (opts?.forcePrint) {
+            showNotice(
+              `Đã nhận chuyển khoản — tự động chốt đơn & mở in bill ${invoice.id}.`,
+              3000
+            );
           }
         });
       }, 220);
@@ -414,6 +514,20 @@ export function App() {
     return ok;
   };
 
+  if (!isAuthenticated) {
+    return (
+      <>
+        <LoginScreen
+          settings={store.settings}
+          staffMembers={store.staffMembers}
+          lastStaffId={store.currentStaff.id}
+          onLogin={handleLogin}
+        />
+        <OfflineIndicator isOnline={isOnline} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       {/* Desktop Sidebar */}
@@ -480,6 +594,14 @@ export function App() {
               Cập nhật hệ thống
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition-colors"
+          >
+            <LogOut className="w-3 h-3" />
+            Đăng xuất ({store.currentStaff.name})
+          </button>
         </div>
       </aside>
 
@@ -525,6 +647,16 @@ export function App() {
                 );
               })}
             </nav>
+            <div className="p-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Đăng xuất ({store.currentStaff.name})
+              </button>
+            </div>
           </aside>
         </div>
       )}
@@ -582,6 +714,16 @@ export function App() {
             >
               <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
               <span className="max-w-[110px] truncate">{store.currentStaff.name}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
+              title="Đăng xuất về màn hình đăng nhập"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Đăng xuất</span>
             </button>
 
             {activeView === 'pos' ? (
@@ -691,7 +833,15 @@ export function App() {
                 store.hasPermission('inventory') ? () => handleSelectView('inventory') : undefined
               }
               speakerEnabled={devices.hardware.speakerEnabled}
+              systemSpeakerAutoMuted={devices.systemSpeakerAutoMuted}
               onToggleSpeaker={(enabled) => devices.updateHardware({ speakerEnabled: enabled })}
+              autoCheckoutAndPrintOnBankPayment={devices.hardware.autoCheckoutAndPrintOnBankPayment}
+              onToggleAutoCheckoutAndPrint={(enabled) =>
+                devices.updateHardware({ autoCheckoutAndPrintOnBankPayment: enabled })
+              }
+              consumedBankEventIds={devices.consumedBankEventIds}
+              onConsumeBankEvent={devices.markBankPaymentConsumed}
+              hasAnnouncedBankEvent={devices.hasAnnouncedBankEvent}
               onAnnounceTransferAmount={({ amount, reference }) => {
                 void devices
                   .announcePaymentReceived({
@@ -704,11 +854,12 @@ export function App() {
                   .then((res) => {
                     if (res.spoken) {
                       showNotice(`Loa: "${res.message}"`, 2800);
+                    } else if (res.systemMuted) {
+                      showNotice(res.message, 2800);
                     }
                   });
               }}
               recentBankPayments={devices.recentBankPayments}
-              onSimulateBankPayment={devices.simulateBankPayment}
               modalOpen={Boolean(
                 selectedReceipt ||
                   transferQrSlip ||
@@ -809,7 +960,6 @@ export function App() {
               onRecordDebtPayment={store.recordDebtPayment}
               onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
               recentBankPayments={devices.recentBankPayments}
-              onSimulateBankPayment={devices.simulateBankPayment}
               onPaymentCollected={({ amount, paymentMethod, customerName, skipSpeaker }) => {
                 if (skipSpeaker) return;
                 void devices.announcePaymentReceived({
@@ -854,6 +1004,7 @@ export function App() {
               cashbookEntries={store.cashbookEntries}
               settings={store.settings}
               onOpenSwitchModal={() => setOperatorModalOpen(true)}
+              onLogout={handleLogout}
               onCheckInShift={store.checkInShift}
               onCloseShift={store.closeShift}
               onAddStaffMember={store.addStaffMember}
@@ -1006,7 +1157,7 @@ export function App() {
         onTestSpeaker={() => void devices.testSpeaker(store.settings)}
         onSaveBankWebhookSecret={(secret) => devices.saveBankWebhookSecret(secret)}
         onClearBankWebhookSecret={() => void devices.clearBankWebhookSecret()}
-        onSimulateBankPayment={devices.simulateBankPayment}
+        systemSpeakerAutoMuted={devices.systemSpeakerAutoMuted}
         onSavePayOSConfig={devices.savePayOSConfig}
         onClearPayOSConfig={() => void devices.clearPayOSConfig()}
         onConfirmPayOSWebhook={devices.confirmPayOSWebhook}
@@ -1021,6 +1172,7 @@ export function App() {
         onSwitchOperator={store.switchOperator}
         onOpenStaffAdmin={() => handleSelectView('staff')}
         canManageStaff={store.hasPermission('staffAdmin')}
+        onLogout={handleLogout}
       />
 
       <CameraScannerModal

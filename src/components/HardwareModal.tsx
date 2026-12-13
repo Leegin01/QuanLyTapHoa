@@ -102,11 +102,7 @@ interface HardwareModalProps {
   onTestSpeaker: () => void;
   onSaveBankWebhookSecret: (secret: string) => Promise<boolean>;
   onClearBankWebhookSecret: () => void;
-  onSimulateBankPayment: (opts: {
-    amount: number;
-    reference?: string;
-    bankName?: string;
-  }) => Promise<BankPaymentEvent | null>;
+  systemSpeakerAutoMuted?: boolean;
   payosStatus: PayOSStatus | null;
   onSavePayOSConfig: (creds: {
     clientId?: string;
@@ -169,7 +165,7 @@ export function HardwareModal({
   onTestSpeaker,
   onSaveBankWebhookSecret,
   onClearBankWebhookSecret,
-  onSimulateBankPayment,
+  systemSpeakerAutoMuted = false,
   initialTab,
   payosStatus,
   onSavePayOSConfig,
@@ -183,7 +179,6 @@ export function HardwareModal({
   const [savingToken, setSavingToken] = useState<boolean>(false);
   const [bankSecretInput, setBankSecretInput] = useState<string>('');
   const [savingBankSecret, setSavingBankSecret] = useState<boolean>(false);
-  const [simulatingBank, setSimulatingBank] = useState<boolean>(false);
 
   const [payosClientIdInput, setPayosClientIdInput] = useState<string>('');
   const [payosApiKeyInput, setPayosApiKeyInput] = useState<string>('');
@@ -255,19 +250,6 @@ export function HardwareModal({
       }
     } finally {
       setSavingBankSecret(false);
-    }
-  };
-
-  const handleSimulateBank = async () => {
-    setSimulatingBank(true);
-    try {
-      await onSimulateBankPayment({
-        amount: 50000,
-        reference: 'TT-TEST',
-        bankName: 'VietQR Demo',
-      });
-    } finally {
-      setSimulatingBank(false);
     }
   };
 
@@ -554,6 +536,22 @@ export function HardwareModal({
                     className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
                   />
                   <span>Tự động in ngay sau khi thanh toán</span>
+                </label>
+
+                <label className="sm:col-span-2 flex items-center gap-2 p-2.5 bg-teal-50/70 border border-teal-200 rounded-md text-xs font-medium text-teal-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hardware.autoCheckoutAndPrintOnBankPayment}
+                    onChange={(e) =>
+                      onUpdateHardware({
+                        autoCheckoutAndPrintOnBankPayment: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>
+                    Tự động chốt đơn &amp; in bill ngay khi PayOS / Ngân hàng báo đã nhận tiền
+                  </span>
                 </label>
 
                 <label className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium text-slate-700 cursor-pointer">
@@ -1072,12 +1070,64 @@ export function HardwareModal({
                 <label className="inline-flex items-center gap-2 text-xs font-semibold text-teal-800 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={hardware.speakerEnabled}
+                    checked={hardware.speakerEnabled && !systemSpeakerAutoMuted}
                     onChange={(e) => onUpdateHardware({ speakerEnabled: e.target.checked })}
                     className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
                   />
-                  <span>Bật loa thông báo</span>
+                  <span>
+                    {systemSpeakerAutoMuted ? 'Loa hệ thống đã tự tắt' : 'Bật loa thông báo hệ thống'}
+                  </span>
                 </label>
+              </div>
+
+              {/* Integrated External Speaker Auto-Mute Box */}
+              <div
+                className={`p-3.5 rounded-md border space-y-2.5 ${
+                  systemSpeakerAutoMuted
+                    ? 'bg-emerald-50/70 border-emerald-300'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-900 block">
+                      Đã có loa tích hợp sẵn tính năng thông báo tiền về (TingBox / Loa ngân hàng / Loa độc lập)
+                    </span>
+                    <span className="text-[11px] text-slate-600 block mt-0.5">
+                      Khi bật tuỳ chọn này (hoặc khi kết nối Loa Wi-Fi/LAN rời), loa trên hệ thống sẽ tự động tắt để không bị phát trùng hai tiếng cùng lúc.
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={hardware.hasIntegratedExternalSpeaker}
+                    onChange={(e) =>
+                      onUpdateHardware({ hasIntegratedExternalSpeaker: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0 mt-0.5"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/80 text-[11px] font-medium text-slate-700 cursor-pointer">
+                  <span>
+                    Tự động tắt loa trên hệ thống khi có loa tích hợp sẵn thông báo tiền về
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hardware.autoMuteSystemSpeakerWhenIntegrated}
+                    onChange={(e) =>
+                      onUpdateHardware({
+                        autoMuteSystemSpeakerWhenIntegrated: e.target.checked,
+                      })
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0"
+                  />
+                </label>
+
+                {systemSpeakerAutoMuted && (
+                  <p className="text-[11px] font-medium text-emerald-900 bg-white/90 border border-emerald-200 rounded px-2.5 py-1.5">
+                    Loa trên hệ thống đang tự động tắt. Hệ thống vẫn tự chốt đơn &amp; in bill khi PayOS/Ngân hàng báo nhận tiền thành công.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1392,19 +1442,36 @@ export function HardwareModal({
                   )}
                 </div>
 
-                <label className="flex items-center justify-between gap-2 pt-2 border-t border-teal-200/80 text-xs font-medium text-slate-800 cursor-pointer">
-                  <span>
-                    Tự động tạo mã QR PayOS khi chọn Chuyển khoản (tự bắt tiền về &amp; đọc loa kể cả trên localhost)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={hardware.usePayosDynamicQr}
-                    onChange={(e) =>
-                      onUpdateHardware({ usePayosDynamicQr: e.target.checked })
-                    }
-                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0"
-                  />
-                </label>
+                <div className="pt-2 border-t border-teal-200/80 space-y-2">
+                  <label className="flex items-center justify-between gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                    <span>
+                      Tự động tạo mã QR PayOS khi chọn Chuyển khoản (tự bắt tiền về &amp; đọc loa kể cả trên localhost)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={hardware.usePayosDynamicQr}
+                      onChange={(e) =>
+                        onUpdateHardware({ usePayosDynamicQr: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 text-xs font-medium text-teal-950 cursor-pointer">
+                    <span>
+                      Tự động chốt đơn, phát loa &amp; in bill ngay khi nhận tiền chuyển khoản thành công
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={hardware.autoCheckoutAndPrintOnBankPayment}
+                      onChange={(e) =>
+                        onUpdateHardware({
+                          autoCheckoutAndPrintOnBankPayment: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0"
+                    />
+                  </label>
+                </div>
               </div>
 
               {/* Bank Transfer Webhook Listener (SePay / Casso / SMS Forwarder) */}
@@ -1418,14 +1485,6 @@ export function HardwareModal({
                       Dùng nếu bạn nhận biến động số dư từ SePay, Casso hoặc app đọc thông báo SMS điện thoại
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={simulatingBank}
-                    onClick={() => void handleSimulateBank()}
-                    className="px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {simulatingBank ? 'Đang gửi...' : 'Giả lập nhận tiền QR 50.000 đ'}
-                  </button>
                 </div>
 
                 <div className="text-[11px] bg-white border border-slate-200 rounded px-2.5 py-1.5 font-mono-tabular text-slate-700 break-all">

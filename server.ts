@@ -182,7 +182,11 @@ export interface StartServerOptions {
 }
 
 export async function startServer(options: StartServerOptions = {}) {
-  const projectRoot = process.env.APP_ROOT_DIR || __dirname;
+  const fallbackRoot =
+    path.basename(__dirname) === 'dist-electron'
+      ? path.resolve(__dirname, '..')
+      : __dirname;
+  const projectRoot = process.env.APP_ROOT_DIR || fallbackRoot;
   const dataDir = process.env.APP_DATA_DIR || projectRoot;
   initEInvoiceEnvStore(dataDir);
   initHardwareSecretStore(dataDir);
@@ -859,41 +863,6 @@ export async function startServer(options: StartServerOptions = {}) {
             : 'Không thể kiểm tra trạng thái đơn PayOS.',
       });
     }
-  });
-
-  app.post('/api/payments/simulate', (req, res) => {
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const amount = Math.round(Number(body.amount) || 0);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      res.status(400).json({ ok: false, message: 'Số tiền mô phỏng phải lớn hơn 0 đ.' });
-      return;
-    }
-    const reference =
-      typeof body.reference === 'string' && body.reference.trim()
-        ? body.reference.trim().toUpperCase()
-        : `TT-${Math.floor(1000 + Math.random() * 9000)}`;
-    const bankName =
-      typeof body.bankName === 'string' && body.bankName.trim()
-        ? body.bankName.trim()
-        : 'VietQR / MBBank';
-    const content =
-      typeof body.content === 'string' && body.content.trim()
-        ? body.content.trim()
-        : `THANH TOAN ${reference}`;
-    const events = parseBankWebhookPayload({
-      amount,
-      reference,
-      bankName,
-      content,
-      provider: 'simulate',
-      simulated: true,
-    });
-    const accepted = publishBankPaymentEvents(events);
-    res.json({
-      ok: true,
-      received: accepted.length,
-      events: accepted,
-    });
   });
 
   app.get('/api/system/source-zip', (_req, res) => {

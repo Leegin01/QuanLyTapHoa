@@ -38,6 +38,8 @@ import {
   SpeakerVoiceEngine,
   amountToVietnameseWords,
   formatSpeakerAnnouncement,
+  isIntegratedExternalSpeakerActive,
+  shouldAutoMuteSystemSpeaker,
   speakPaymentAnnouncement,
 } from '../utils/paymentSpeaker';
 import {
@@ -81,6 +83,7 @@ export interface HardwareSettings {
   openCashDrawer: boolean;
   autoPrintOnCheckout: boolean;
   autoPrintTransferQr: boolean;
+  autoCheckoutAndPrintOnBankPayment: boolean;
 
   // Dedicated barcode & price label printer
   labelMode: LabelPrinterMode;
@@ -113,6 +116,8 @@ export interface HardwareSettings {
   speakerWebhookEnabled: boolean;
   speakerWebhookUrl: string;
   speakerWebhookMethod: 'POST' | 'GET';
+  hasIntegratedExternalSpeaker: boolean;
+  autoMuteSystemSpeakerWhenIntegrated: boolean;
   usePayosDynamicQr: boolean;
 }
 
@@ -215,6 +220,7 @@ const DEFAULT_HARDWARE: HardwareSettings = {
   openCashDrawer: false,
   autoPrintOnCheckout: false,
   autoPrintTransferQr: true,
+  autoCheckoutAndPrintOnBankPayment: true,
 
   labelMode: 'pdf',
   labelProtocol: 'tspl',
@@ -244,6 +250,8 @@ const DEFAULT_HARDWARE: HardwareSettings = {
   speakerWebhookEnabled: false,
   speakerWebhookUrl: '',
   speakerWebhookMethod: 'POST',
+  hasIntegratedExternalSpeaker: false,
+  autoMuteSystemSpeakerWhenIntegrated: true,
   usePayosDynamicQr: true,
 };
 
@@ -252,7 +260,7 @@ function loadHardwareSettings(): HardwareSettings {
     const raw = localStorage.getItem(HARDWARE_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<HardwareSettings>;
-      return {
+      const merged: HardwareSettings = {
         ...DEFAULT_HARDWARE,
         ...parsed,
         noPrinterFallback: parsed.noPrinterFallback === 'browser' ? 'browser' : 'pdf',
@@ -275,11 +283,33 @@ function loadHardwareSettings(): HardwareSettings {
           parsed.speakerAutoAnnounceBankQr === undefined
             ? true
             : Boolean(parsed.speakerAutoAnnounceBankQr),
+        autoCheckoutAndPrintOnBankPayment:
+          parsed.autoCheckoutAndPrintOnBankPayment === undefined
+            ? true
+            : Boolean(parsed.autoCheckoutAndPrintOnBankPayment),
+        hasIntegratedExternalSpeaker: Boolean(parsed.hasIntegratedExternalSpeaker),
+        autoMuteSystemSpeakerWhenIntegrated:
+          parsed.autoMuteSystemSpeakerWhenIntegrated === undefined
+            ? true
+            : Boolean(parsed.autoMuteSystemSpeakerWhenIntegrated),
         usePayosDynamicQr:
           parsed.usePayosDynamicQr === undefined
             ? true
             : Boolean(parsed.usePayosDynamicQr),
       };
+      const mergedHasIntegrated = merged.hasIntegratedExternalSpeaker;
+      const mergedAutoMute = merged.autoMuteSystemSpeakerWhenIntegrated;
+      if (
+        shouldAutoMuteSystemSpeaker({
+          hasIntegratedExternalSpeaker: mergedHasIntegrated,
+          autoMuteSystemSpeakerWhenIntegrated: mergedAutoMute,
+          speakerWebhookEnabled: merged.speakerWebhookEnabled,
+          speakerWebhookUrl: merged.speakerWebhookUrl,
+        })
+      ) {
+        merged.speakerEnabled = false;
+      }
+      return merged;
     }
   } catch {
     // Ignore storage errors
@@ -402,6 +432,8 @@ export function useHardwareDevices(params: {
   const storeNameRef = useRef(params.storeName || 'Cửa hàng');
   storeNameRef.current = params.storeName || 'Cửa hàng';
   const seenBankEventIdsRef = useRef(new Set<string>());
+  const announcedBankEventIdsRef = useRef(new Set<string>());
+  const [consumedBankEventIds, setConsumedBankEventIds] = useState<string[]>([]);
   const hardwareRef = useRef(hardware);
   hardwareRef.current = hardware;
 
@@ -887,7 +919,39 @@ export function useHardwareDevices(params: {
 
   const updateHardware = (patch: Partial<HardwareSettings>) => {
     setHardware((prev) => {
-      const next = { ...prev, ...patch };
+      const next: HardwareSettings = { ...prev, ...patch };
+      const wasExternal = isIntegratedExternalSpeakerActive(prev);
+      const isExternal = isIntegratedExternalSpeakerActive(next);
+
+      if (patch.speakerEnabled === true && shouldAutoMuteSystemSpeaker(next)) {
+        // User explicitly wants the system speaker back on
+        if (next.hasIntegratedExternalSpeaker && patch.hasIntegratedExternalSpeaker === undefined) {
+          next.hasIntegratedExternalSpeaker = false;
+        }
+        if (
+          isIntegratedExternalSpeakerActive(next) &&
+          patch.autoMuteSystemSpeakerWhenIntegrated === undefined
+        ) {
+          next.autoMuteSystemSpeakerWhenIntegrated = false;
+        }
+      } else if (next.autoMuteSystemSpeakerWhenIntegrated) {
+        const shouldMuteNow =
+          patch.hasIntegratedExternalSpeaker === true ||
+          (!wasExternal && isExternal) ||
+          (patch.autoMuteSystemSpeakerWhenIntegrated === true && isExternal) ||
+          (isExternal && patch.speakerEnabled === undefined && next.speakerEnabled);
+        if (shouldMuteNow) {
+          next.speakerEnabled = false;
+        } else if (
+          patch.hasIntegratedExternalSpeaker === false &&
+          !isExternal &&
+          prev.hasIntegratedExternalSpeaker &&
+          patch.speakerEnabled === undefined
+        ) {
+          next.speakerEnabled = true;
+        }
+      }
+
       if (!serialPrinterRef.current && !usbPrinterRef.current) {
         setPrinterLabel(getFallbackPrinterLabel(next));
         setPrinterConnected(next.printerMode === 'lan' && Boolean(next.lanHost.trim()));
@@ -1767,11 +1831,22 @@ export function useHardwareDevices(params: {
       paymentMethod?: 'cash' | 'transfer' | 'credit';
       reference?: string;
       force?: boolean;
-    }): Promise<{ spoken: boolean; webhookOk?: boolean; message: string }> => {
+    }): Promise<{ spoken: boolean; webhookOk?: boolean; systemMuted?: boolean; message: string }> => {
       const current = hardwareRef.current;
+      const webhookConfigured =
+        current.speakerWebhookEnabled && Boolean(current.speakerWebhookUrl.trim());
+      const systemMutedByExternal = shouldAutoMuteSystemSpeaker(current);
+      const localAudioAllowed = !systemMutedByExternal && current.speakerEnabled;
+
       if (!opts.force) {
-        if (!current.speakerEnabled) {
-          return { spoken: false, message: 'Loa thông báo đang tắt.' };
+        if (!localAudioAllowed && !webhookConfigured) {
+          return {
+            spoken: false,
+            systemMuted: systemMutedByExternal,
+            message: systemMutedByExternal
+              ? 'Loa trên hệ thống tự động tắt do đã có loa tích hợp sẵn.'
+              : 'Loa thông báo đang tắt.',
+          };
         }
         if (opts.paymentMethod === 'credit') {
           return { spoken: false, message: 'Đơn ghi nợ chưa thu tiền.' };
@@ -1779,6 +1854,12 @@ export function useHardwareDevices(params: {
         if (current.speakerMode === 'transfer_only' && opts.paymentMethod === 'cash') {
           return { spoken: false, message: 'Đang cấu hình chỉ đọc khi nhận chuyển khoản.' };
         }
+      } else if (systemMutedByExternal && !webhookConfigured) {
+        return {
+          spoken: false,
+          systemMuted: true,
+          message: 'Loa trên hệ thống tự động tắt vì đã có loa tích hợp sẵn thông báo tiền về.',
+        };
       }
 
       if (opts.amount <= 0) {
@@ -1802,18 +1883,22 @@ export function useHardwareDevices(params: {
       };
       setLastSpeakerNotice(message);
 
-      const localPromise = speakPaymentAnnouncement({
-        text: message,
-        volume: current.speakerVolume,
-        rate: current.speakerRate,
-        chimeStyle: current.speakerChimeStyle,
-        chimeEnabled: current.speakerChimeEnabled,
-        voiceEnabled: current.speakerVoiceEnabled,
-        voiceEngine: current.speakerVoiceEngine,
-      });
+      const shouldSpeakLocally =
+        !systemMutedByExternal && (opts.force || current.speakerEnabled);
+      const localPromise = shouldSpeakLocally
+        ? speakPaymentAnnouncement({
+            text: message,
+            volume: current.speakerVolume,
+            rate: current.speakerRate,
+            chimeStyle: current.speakerChimeStyle,
+            chimeEnabled: current.speakerChimeEnabled,
+            voiceEnabled: current.speakerVoiceEnabled,
+            voiceEngine: current.speakerVoiceEngine,
+          })
+        : Promise.resolve({ chimePlayed: false, speechPlayed: false, engineUsed: 'none' as const });
 
       let webhookOk: boolean | undefined;
-      if (current.speakerWebhookEnabled && current.speakerWebhookUrl.trim()) {
+      if (webhookConfigured) {
         try {
           const res = await fetch('/api/hardware/speaker-notify', {
             method: 'POST',
@@ -1840,7 +1925,12 @@ export function useHardwareDevices(params: {
       }
 
       await localPromise;
-      return { spoken: true, webhookOk, message };
+      return {
+        spoken: shouldSpeakLocally || Boolean(webhookOk),
+        webhookOk,
+        systemMuted: systemMutedByExternal,
+        message,
+      };
     },
     []
   );
@@ -1857,7 +1947,11 @@ export function useHardwareDevices(params: {
         setRecentBankPayments((prev) => [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 25));
 
         const current = hardwareRef.current;
-        if (current.speakerEnabled && current.speakerAutoAnnounceBankQr && ev.amount > 0) {
+        const canSpeakViaLocal = !shouldAutoMuteSystemSpeaker(current) && current.speakerEnabled;
+        const canSendWebhook =
+          current.speakerWebhookEnabled && Boolean(current.speakerWebhookUrl.trim());
+        if ((canSpeakViaLocal || canSendWebhook) && current.speakerAutoAnnounceBankQr && ev.amount > 0) {
+          announcedBankEventIdsRef.current.add(ev.id);
           void announcePaymentReceived({
             amount: ev.amount,
             storeName: storeNameRef.current || 'Cửa hàng',
@@ -1913,59 +2007,6 @@ export function useHardwareDevices(params: {
     }
   };
 
-  const simulateBankPayment = async (opts: {
-    amount: number;
-    reference?: string;
-    bankName?: string;
-  }): Promise<BankPaymentEvent | null> => {
-    setHardwareStatusMsg('');
-    try {
-      const res = await fetch('/api/payments/simulate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: Math.round(opts.amount),
-          reference: opts.reference,
-          bankName: opts.bankName,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        events?: BankPaymentEvent[];
-        message?: string;
-      };
-      if (!res.ok || !data.ok) {
-        setHardwareStatusMsg(data.message || 'Không thể giả lập nhận tiền chuyển khoản.');
-        return null;
-      }
-      const ev = Array.isArray(data.events) ? data.events[0] ?? null : null;
-      if (ev) {
-        // Also ensure state updates cleanly even if SSE event is delayed
-        if (!seenBankEventIdsRef.current.has(ev.id)) {
-          seenBankEventIdsRef.current.add(ev.id);
-          setRecentBankPayments((prev) =>
-            [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 25)
-          );
-          if (hardwareRef.current.speakerEnabled && hardwareRef.current.speakerAutoAnnounceBankQr) {
-            void announcePaymentReceived({
-              amount: ev.amount,
-              storeName: storeNameRef.current || 'Cửa hàng',
-              paymentMethod: 'transfer',
-              reference: ev.reference || ev.id,
-              force: true,
-            });
-          }
-        }
-      }
-      return ev;
-    } catch (err) {
-      setHardwareStatusMsg(
-        err instanceof Error ? err.message : 'Không thể giả lập nhận tiền chuyển khoản.'
-      );
-      return null;
-    }
-  };
-
   const ingestBankEventsLocally = useCallback(
     (events: BankPaymentEvent[]) => {
       for (const ev of events) {
@@ -1974,11 +2015,16 @@ export function useHardwareDevices(params: {
         setRecentBankPayments((prev) =>
           [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 25)
         );
+        const current = hardwareRef.current;
+        const canSpeakViaLocal = !shouldAutoMuteSystemSpeaker(current) && current.speakerEnabled;
+        const canSendWebhook =
+          current.speakerWebhookEnabled && Boolean(current.speakerWebhookUrl.trim());
         if (
-          hardwareRef.current.speakerEnabled &&
-          hardwareRef.current.speakerAutoAnnounceBankQr &&
+          (canSpeakViaLocal || canSendWebhook) &&
+          current.speakerAutoAnnounceBankQr &&
           ev.amount > 0
         ) {
+          announcedBankEventIdsRef.current.add(ev.id);
           void announcePaymentReceived({
             amount: ev.amount,
             storeName: storeNameRef.current || 'Cửa hàng',
@@ -1991,6 +2037,17 @@ export function useHardwareDevices(params: {
     },
     [announcePaymentReceived]
   );
+
+  const markBankPaymentConsumed = useCallback((eventId: string) => {
+    if (!eventId) return;
+    setConsumedBankEventIds((prev) =>
+      prev.includes(eventId) ? prev : [eventId, ...prev].slice(0, 50)
+    );
+  }, []);
+
+  const hasAnnouncedBankEvent = useCallback((eventId: string) => {
+    return Boolean(eventId && announcedBankEventIdsRef.current.has(eventId));
+  }, []);
 
   const savePayOSConfig = async (creds: {
     clientId?: string;
@@ -2160,12 +2217,17 @@ export function useHardwareDevices(params: {
           ok?: boolean;
           status?: string;
           publishedEvents?: BankPaymentEvent[];
+          event?: BankPaymentEvent | null;
           message?: string;
         };
         if (!res.ok || !data.ok) {
           return { ok: false, message: data.message };
         }
-        const events = Array.isArray(data.publishedEvents) ? data.publishedEvents : [];
+        const events = Array.isArray(data.publishedEvents) && data.publishedEvents.length > 0
+          ? data.publishedEvents
+          : data.event
+            ? [data.event]
+            : [];
         if (events.length > 0) {
           ingestBankEventsLocally(events);
         }
@@ -2197,7 +2259,17 @@ export function useHardwareDevices(params: {
       reference: 'TEST-LOA',
       force: true,
     });
-    if (result.webhookOk === false) {
+    if (result.systemMuted && result.webhookOk === true) {
+      setHardwareStatusMsg(
+        `Loa trên hệ thống đang tự tắt (dùng loa tích hợp). Đã gửi tín hiệu thành công tới loa Wi-Fi/LAN: "${result.message}".`
+      );
+    } else if (result.systemMuted && result.webhookOk === false) {
+      setHardwareStatusMsg(
+        `Loa trên hệ thống đang tự tắt; gửi tới loa Wi-Fi/Webhook báo lỗi — vui lòng kiểm tra lại URL loa.`
+      );
+    } else if (result.systemMuted) {
+      setHardwareStatusMsg(result.message);
+    } else if (result.webhookOk === false) {
       setHardwareStatusMsg(
         `Đã phát âm thanh loa trên máy tính (${result.message}), nhưng gửi tới loa Wi-Fi/Webhook báo lỗi — vui lòng kiểm tra lại URL loa.`
       );
@@ -2249,9 +2321,11 @@ export function useHardwareDevices(params: {
           : '';
   const shouldHideCameraScanner =
     physicalScannerDetected && hardware.autoHideCameraWhenScannerFound;
+  const systemSpeakerAutoMuted = shouldAutoMuteSystemSpeaker(hardware);
 
   return {
     hardware,
+    systemSpeakerAutoMuted,
     printerLabel,
     printerConnected,
     labelPrinterLabel,
@@ -2269,6 +2343,9 @@ export function useHardwareDevices(params: {
     speakerHasToken,
     lastSpeakerNotice,
     recentBankPayments,
+    consumedBankEventIds,
+    markBankPaymentConsumed,
+    hasAnnouncedBankEvent,
     bankWebhookHasSecret,
     payosStatus,
     refreshDetectedDevices,
@@ -2303,7 +2380,6 @@ export function useHardwareDevices(params: {
     clearSpeakerToken,
     saveBankWebhookSecret,
     clearBankWebhookSecret,
-    simulateBankPayment,
     savePayOSConfig,
     clearPayOSConfig,
     confirmPayOSWebhook,
