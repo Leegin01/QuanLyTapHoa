@@ -183,9 +183,10 @@ export function WindowsUpdateModal({
   onTriggerNativeInstall,
   onRefreshServiceWorker,
 }: WindowsUpdateModalProps) {
+  const DEFAULT_REPO = 'Leegin01/QuanLyTapHoa';
   const [activeTab, setActiveTab] = useState<'windows' | 'github'>(initialTab);
-  const [repoInput, setRepoInput] = useState(settings.githubRepo ?? '');
-  const [branchInput, setBranchInput] = useState(settings.githubBranch ?? 'main');
+  const [repoInput, setRepoInput] = useState(settings.githubRepo?.trim() || DEFAULT_REPO);
+  const [branchInput, setBranchInput] = useState(settings.githubBranch?.trim() || 'main');
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
   const [pushing, setPushing] = useState(false);
@@ -201,11 +202,12 @@ export function WindowsUpdateModal({
     let cancelled = false;
     fetch('/api/system/github-status')
       .then((r) => r.json())
-      .then((data: { hasToken?: boolean; configuredRepo?: string }) => {
+      .then((data: { hasToken?: boolean; configuredRepo?: string; defaultRepo?: string }) => {
         if (cancelled) return;
         setHasServerToken(Boolean(data.hasToken));
-        if (!repoInput && data.configuredRepo) {
-          setRepoInput(data.configuredRepo);
+        const fallbackRepo = data.configuredRepo || data.defaultRepo || DEFAULT_REPO;
+        if (!repoInput.trim()) {
+          setRepoInput(fallbackRepo);
         }
       })
       .catch(() => {
@@ -435,7 +437,7 @@ export function WindowsUpdateModal({
                     type="text"
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
-                    placeholder="VD: trongtin2001/quan-ly-tap-hoa"
+                    placeholder="Leegin01/QuanLyTapHoa"
                     className="flex-1 px-3 py-2 text-xs bg-white border border-teal-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
                   />
                   <button
@@ -621,14 +623,25 @@ export function WindowsUpdateModal({
             <div className="space-y-4">
               <div className="space-y-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Kho GitHub của bạn (owner/repo hoặc đường dẫn https://github.com/...)
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Kho cập nhật GitHub chính thức (mặc định: https://github.com/Leegin01/QuanLyTapHoa)
+                    </label>
+                    {repoInput.trim() !== DEFAULT_REPO && (
+                      <button
+                        type="button"
+                        onClick={() => setRepoInput(DEFAULT_REPO)}
+                        className="text-[11px] font-semibold text-teal-700 hover:underline shrink-0"
+                      >
+                        Dùng kho mặc định
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
-                    placeholder="VD: trongtin2001/quan-ly-tap-hoa hoặc https://github.com/..."
+                    placeholder="https://github.com/Leegin01/QuanLyTapHoa"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
                   />
                 </div>
@@ -747,7 +760,7 @@ export function WindowsUpdateModal({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${applying ? 'animate-spin' : ''}`} />
-                  {applying ? 'Đang cập nhật hệ thống...' : 'Cập nhật từ GitHub về máy'}
+                  {applying ? 'Đang cập nhật hệ thống...' : 'Cập nhật hệ thống từ GitHub'}
                 </button>
 
                 <a

@@ -1,10 +1,20 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { Invoice, Product, StoreSettings } from '../types/store';
+import { Invoice, Product, StoreBankAccount, StoreSettings } from '../types/store';
 import { drawBarcodeOnCanvas } from './barcode';
 import { ReceiptPaperSize } from './escposPrinter';
 import { formatDateTime, formatVND, getPaymentMethodLabel } from './format';
-import { buildVietQrPayload } from './vietqr';
+import {
+  LabelPaperSize,
+  TagPrintKind,
+  computeA4LabelGrid,
+  resolveLabelDimensionsMm,
+} from './labelConfig';
+import {
+  buildQrForBankAccount,
+  getPrimaryBankAccount,
+  getQrProviderMeta,
+} from './vietqr';
 
 const FONT_SANS = '"DM Sans", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
 const FONT_MONO = '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
@@ -169,18 +179,21 @@ export function saveInvoicePdf(params: {
   invoice: Invoice;
   settings: StoreSettings;
   paperSize: ReceiptPaperSize;
+  accountId?: string;
 }): string {
-  const { invoice, settings, paperSize } = params;
+  const { invoice, settings, paperSize, accountId } = params;
   const logicalWidth = paperSize === '58mm' ? 320 : paperSize === '80mm' ? 440 : 720;
   const pad = paperSize === '58mm' ? 16 : 24;
   const contentW = logicalWidth - pad * 2;
   const scale = 2.5;
 
+  const activeAccount = getPrimaryBankAccount(settings, accountId);
+  const qrMeta = getQrProviderMeta(activeAccount?.qrType);
   const vietQrPayload =
-    invoice.paymentMethod === 'transfer' && settings.bankAccount
-      ? buildVietQrPayload({
-          bankName: settings.bankName,
-          accountNumber: settings.bankAccount,
+    invoice.paymentMethod === 'transfer' && activeAccount
+      ? buildQrForBankAccount({
+          account: activeAccount,
+          fallbackSettings: settings,
           amount: invoice.totalAmount,
           purpose: invoice.id,
         })
@@ -356,17 +369,22 @@ export function saveInvoicePdf(params: {
       );
     }
 
-    if (vietQrPayload) {
+    if (vietQrPayload && activeAccount) {
       y += 8;
       if (draw) drawDashedLine(ctx, pad, logicalWidth - pad, y);
       y += 12;
       const qrSize = paperSize === '58mm' ? 128 : 148;
       if (draw) drawQrOnCanvas(ctx, vietQrPayload, centerX - qrSize / 2, y, qrSize);
       y += qrSize + 8;
-      drawCentered(`Quét VietQR · ${formatVND(invoice.totalAmount)}`, `700 ${baseFont}px ${FONT_SANS}`, '#0f172a', 2);
-      drawCentered(`${settings.bankName} · ${settings.bankAccount}`, `500 ${smallFont}px ${FONT_MONO}`, '#334155', 1);
-      if (settings.bankOwner) {
-        drawCentered(settings.bankOwner, `500 ${smallFont}px ${FONT_SANS}`, '#475569', 1);
+      drawCentered(`Quét ${qrMeta.shortLabel} · ${formatVND(invoice.totalAmount)}`, `700 ${baseFont}px ${FONT_SANS}`, '#0f172a', 2);
+      drawCentered(
+        `${activeAccount.bankName || qrMeta.shortLabel} · ${activeAccount.accountNumber || activeAccount.merchantId || ''}`,
+        `500 ${smallFont}px ${FONT_MONO}`,
+        '#334155',
+        1
+      );
+      if (activeAccount.accountOwner) {
+        drawCentered(activeAccount.accountOwner, `500 ${smallFont}px ${FONT_SANS}`, '#475569', 1);
       }
       drawCentered(`Nội dung CK: ${invoice.id}`, `400 ${smallFont}px ${FONT_MONO}`, '#64748b', 4);
     }
@@ -419,8 +437,14 @@ export function saveTransferQrPdf(params: {
   amount: number;
   reference: string;
   paperSize: ReceiptPaperSize;
+  account?: StoreBankAccount | null;
+  accountId?: string;
 }): string {
   const { settings, amount, reference, paperSize } = params;
+  const activeAccount =
+    params.account ?? getPrimaryBankAccount(settings, params.accountId);
+  const qrMeta = getQrProviderMeta(activeAccount?.qrType);
+
   const logicalWidth = paperSize === '58mm' ? 320 : 420;
   const logicalHeight = 470;
   const scale = 2.5;
@@ -435,9 +459,9 @@ export function saveTransferQrPdf(params: {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, logicalWidth, logicalHeight);
 
-  const qrPayload = buildVietQrPayload({
-    bankName: settings.bankName,
-    accountNumber: settings.bankAccount,
+  const qrPayload = buildQrForBankAccount({
+    account: activeAccount,
+    fallbackSettings: settings,
     amount,
     purpose: reference,
   });
@@ -452,7 +476,7 @@ export function saveTransferQrPdf(params: {
 
   ctx.fillStyle = '#0f766e';
   ctx.font = `600 12px ${FONT_SANS}`;
-  ctx.fillText('PHIẾU QUÉT MÃ VIETQR CHUYỂN KHOẢN', centerX, y);
+  ctx.fillText(`PHIẾU QUÉT MÃ ${qrMeta.shortLabel.toUpperCase()} CHUYỂN KHOẢN`, centerX, y);
   y += 22;
 
   drawDashedLine(ctx, pad, logicalWidth - pad, y);
@@ -472,16 +496,22 @@ export function saveTransferQrPdf(params: {
   ctx.fillText(formatVND(amount), centerX, y);
   y += 30;
 
-  ctx.fillStyle = '#334155';
-  ctx.font = `600 12.5px ${FONT_SANS}`;
-  ctx.fillText(`${settings.bankName} · ${settings.bankAccount}`, centerX, y);
-  y += 19;
+  if (activeAccount) {
+    ctx.fillStyle = '#334155';
+    ctx.font = `600 12.5px ${FONT_SANS}`;
+    ctx.fillText(
+      `${activeAccount.bankName || qrMeta.shortLabel} · ${activeAccount.accountNumber || activeAccount.merchantId || ''}`,
+      centerX,
+      y
+    );
+    y += 19;
 
-  if (settings.bankOwner) {
-    ctx.fillStyle = '#475569';
-    ctx.font = `500 12px ${FONT_SANS}`;
-    ctx.fillText(settings.bankOwner, centerX, y);
-    y += 18;
+    if (activeAccount.accountOwner) {
+      ctx.fillStyle = '#475569';
+      ctx.font = `500 12px ${FONT_SANS}`;
+      ctx.fillText(activeAccount.accountOwner, centerX, y);
+      y += 18;
+    }
   }
 
   ctx.fillStyle = '#64748b';
@@ -493,7 +523,7 @@ export function saveTransferQrPdf(params: {
   ctx.font = `400 10.5px ${FONT_MONO}`;
   ctx.fillText(formatDateTime(new Date().toISOString()), centerX, y);
 
-  const safeRef = reference.replace(/[^a-zA-Z0-9-_]/g, '_') || 'VietQR';
+  const safeRef = reference.replace(/[^a-zA-Z0-9-_]/g, '_') || 'QR';
   const filename = `QR-${safeRef}.pdf`;
   saveCanvasAsPdf(canvas, paperSize === 'a4' ? '80mm' : paperSize, filename);
   return filename;
@@ -505,11 +535,23 @@ export function savePriceTagsPdf(params: {
   products: Product[];
   settings: StoreSettings;
   codeType?: PriceTagCodeType;
+  tagKind?: TagPrintKind;
+  labelSize?: LabelPaperSize;
+  customWidthMm?: number;
+  customHeightMm?: number;
 }): string {
-  const { products, settings, codeType = 'qr' } = params;
-  const cols = 3;
-  const rowsPerPage = 5;
-  const perPage = cols * rowsPerPage;
+  const {
+    products,
+    settings,
+    codeType = 'qr',
+    tagKind = 'product',
+    labelSize = '40x30',
+    customWidthMm,
+    customHeightMm,
+  } = params;
+
+  const dims = resolveLabelDimensionsMm(labelSize, customWidthMm, customHeightMm);
+  const grid = computeA4LabelGrid(dims.widthMm, dims.heightMm);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -518,19 +560,21 @@ export function savePriceTagsPdf(params: {
     compress: true,
   });
 
-  const canvasW = 1240;
-  const canvasH = 1754;
+  // High-resolution A4 canvas: ~6 px per mm -> 1260 × 1782 px (crisp for 35mm-100mm tags)
+  const pxPerMm = 6;
   const scale = 1.5;
-  const marginX = 50;
-  const marginY = 60;
-  const gapX = 24;
-  const gapY = 24;
-  const cardW = Math.floor((canvasW - marginX * 2 - gapX * (cols - 1)) / cols);
-  const cardH = Math.floor((canvasH - marginY * 2 - gapY * (rowsPerPage - 1)) / rowsPerPage);
+  const canvasW = Math.round(210 * pxPerMm);
+  const canvasH = Math.round(297 * pxPerMm);
+  const cardW = grid.cardWidthMm * pxPerMm;
+  const cardH = grid.cardHeightMm * pxPerMm;
+  const marginX = grid.marginXMm * pxPerMm;
+  const marginY = grid.marginYMm * pxPerMm;
+  const gapX = grid.gapXMm * pxPerMm;
+  const gapY = grid.gapYMm * pxPerMm;
 
-  const totalPages = Math.max(1, Math.ceil(products.length / perPage));
+  const totalPages = Math.max(1, Math.ceil(products.length / grid.perPage));
   for (let page = 0; page < totalPages; page += 1) {
-    const slice = products.slice(page * perPage, (page + 1) * perPage);
+    const slice = products.slice(page * grid.perPage, (page + 1) * grid.perPage);
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(canvasW * scale);
     canvas.height = Math.round(canvasH * scale);
@@ -540,89 +584,178 @@ export function savePriceTagsPdf(params: {
     ctx.fillRect(0, 0, canvasW, canvasH);
 
     // Header on page
-    ctx.fillStyle = '#475569';
-    ctx.font = `600 18px ${FONT_SANS}`;
+    ctx.fillStyle = '#334155';
+    ctx.font = `600 17px ${FONT_SANS}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    const modeLabel = codeType === 'barcode' ? 'Mã vạch Barcode' : 'Mã QR';
+    const kindLabel = tagKind === 'shelf' ? 'Tem giá kệ hàng' : 'Tem mã hàng';
+    const modeLabel = codeType === 'barcode' ? 'Mã vạch' : 'Mã QR';
     ctx.fillText(
-      `${settings.storeName} · Tem giá ${modeLabel} (${products.length} tem)`,
-      marginX,
-      24
+      `${settings.storeName} · ${kindLabel} (${modeLabel} · ${dims.label} · ${products.length} tem)`,
+      8 * pxPerMm,
+      20
     );
 
     slice.forEach((p, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
+      const col = idx % grid.cols;
+      const row = Math.floor(idx / grid.cols);
       const x = marginX + col * (cardW + gapX);
       const y = marginY + row * (cardH + gapY);
 
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(x, y, cardW, cardH);
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = tagKind === 'shelf' ? '#0f766e' : '#94a3b8';
+      ctx.lineWidth = tagKind === 'shelf' ? 2 : 1.5;
       ctx.strokeRect(x, y, cardW, cardH);
 
-      const innerPad = 18;
+      const pad = Math.max(8, Math.round(Math.min(cardW, cardH) * 0.065));
+      const innerW = cardW - pad * 2;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
 
-      ctx.fillStyle = '#64748b';
-      ctx.font = `500 15px ${FONT_SANS}`;
-      ctx.fillText(settings.storeName, x + innerPad, y + innerPad, cardW - innerPad * 2);
-
-      ctx.fillStyle = '#0f172a';
-      ctx.font = `700 20px ${FONT_SANS}`;
-      const nameLines = wrapTextLines(ctx, p.name, cardW - innerPad * 2).slice(0, 2);
-      nameLines.forEach((line, lIdx) => {
-        ctx.fillText(line, x + innerPad, y + innerPad + 26 + lIdx * 26);
-      });
-
-      if (codeType === 'barcode') {
+      if (tagKind === 'shelf') {
+        // Top accent band for Shelf Price Tag
+        const bandH = Math.max(20, Math.round(cardH * 0.17));
         ctx.fillStyle = '#0f766e';
-        ctx.font = `700 28px ${FONT_MONO}`;
-        ctx.fillText(formatVND(p.sellPrice), x + innerPad, y + innerPad + 86);
+        ctx.fillRect(x, y, cardW, bandH);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 ${Math.max(10, Math.round(bandH * 0.48))}px ${FONT_SANS}`;
+        ctx.fillText(settings.storeName.toUpperCase(), x + pad, y + Math.round(bandH * 0.24), innerW);
 
-        ctx.fillStyle = '#475569';
-        ctx.font = `500 15px ${FONT_SANS}`;
-        const packHint =
-          p.packUnit && p.packPrice ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}` : '';
-        ctx.fillText(`/${p.unit}${packHint}`, x + innerPad, y + innerPad + 122, cardW - innerPad * 2);
+        const bodyY = y + bandH + Math.round(pad * 0.7);
+        const bodyH = cardH - bandH - pad * 1.4;
+        const nameSize = Math.max(12, Math.min(18, Math.round(bodyH * 0.13)));
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `700 ${nameSize}px ${FONT_SANS}`;
+        const nameLines = wrapTextLines(ctx, p.name, innerW).slice(0, 2);
+        nameLines.forEach((line, lIdx) => {
+          ctx.fillText(line, x + pad, bodyY + lIdx * (nameSize + 3));
+        });
 
-        const barW = cardW - innerPad * 2;
-        const barH = 74;
-        const barX = x + innerPad;
-        const barY = y + cardH - innerPad - barH - 22;
-        drawBarcodeOnCanvas(ctx, p.sku, barX, barY, barW, barH);
+        const bottomBlockY = bodyY + nameLines.length * (nameSize + 3) + 6;
+        const availH = Math.max(40, y + cardH - pad - bottomBlockY);
+
+        if (codeType === 'qr') {
+          const qrSize = Math.max(38, Math.min(availH - 14, Math.round(cardW * 0.28)));
+          const qrX = x + cardW - pad - qrSize;
+          const qrY = y + cardH - pad - qrSize - 12;
+          drawQrOnCanvas(ctx, p.sku, qrX, qrY, qrSize);
+
+          const priceSize = Math.max(16, Math.min(30, Math.round(availH * 0.36)));
+          ctx.fillStyle = '#0f766e';
+          ctx.font = `700 ${priceSize}px ${FONT_MONO}`;
+          ctx.fillText(formatVND(p.sellPrice), x + pad, bottomBlockY, qrX - x - pad - 8);
+
+          ctx.fillStyle = '#475569';
+          ctx.font = `600 ${Math.max(10, Math.round(priceSize * 0.45))}px ${FONT_SANS}`;
+          const packHint =
+            p.packUnit && p.packPrice ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}` : '';
+          ctx.fillText(`ĐVT: ${p.unit}${packHint}`, x + pad, bottomBlockY + priceSize + 4, qrX - x - pad - 8);
+
+          ctx.fillStyle = '#64748b';
+          ctx.font = `500 9px ${FONT_MONO}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(p.sku, qrX + qrSize / 2, qrY + qrSize + 2, qrSize + 8);
+        } else {
+          const wideLayout = cardW >= 360;
+          const priceSize = Math.max(16, Math.min(28, Math.round(availH * 0.34)));
+          ctx.fillStyle = '#0f766e';
+          ctx.font = `700 ${priceSize}px ${FONT_MONO}`;
+          ctx.fillText(
+            formatVND(p.sellPrice),
+            x + pad,
+            bottomBlockY,
+            wideLayout ? innerW * 0.56 : innerW
+          );
+
+          ctx.fillStyle = '#475569';
+          ctx.font = `600 ${Math.max(10, Math.round(priceSize * 0.45))}px ${FONT_SANS}`;
+          const packHint =
+            p.packUnit && p.packPrice ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}` : '';
+          ctx.fillText(
+            `/${p.unit}${packHint}`,
+            x + pad,
+            bottomBlockY + priceSize + 3,
+            wideLayout ? innerW * 0.56 : innerW
+          );
+
+          const barW = wideLayout ? Math.round(innerW * 0.4) : innerW;
+          const barH = wideLayout
+            ? Math.max(26, Math.min(46, availH - 14))
+            : Math.max(22, Math.min(36, availH - priceSize - 28));
+          const barX = wideLayout ? x + cardW - pad - barW : x + pad;
+          const barY = y + cardH - pad - barH - 12;
+          drawBarcodeOnCanvas(ctx, p.sku, barX, barY, barW, barH);
+
+          ctx.fillStyle = '#64748b';
+          ctx.font = `500 9px ${FONT_MONO}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(p.sku, barX + barW / 2, barY + barH + 2, barW);
+        }
       } else {
-        const qrSize = 84;
-        const qrX = x + cardW - innerPad - qrSize;
-        const qrY = y + cardH - innerPad - qrSize - 24;
-        drawQrOnCanvas(ctx, p.sku, qrX, qrY, qrSize);
+        // Compact Product Sticker Tag ("Tem mã hàng")
+        const isSmall = dims.widthMm <= 38 || dims.heightMm <= 24;
+        const storeSize = isSmall ? 8.5 : 10;
+        const nameSize = isSmall ? 10 : 12.5;
+        const priceSize = isSmall ? 13 : 16.5;
 
-        ctx.fillStyle = '#0f766e';
-        ctx.font = `700 28px ${FONT_MONO}`;
-        ctx.fillText(formatVND(p.sellPrice), x + innerPad, y + cardH - innerPad - 76);
+        ctx.fillStyle = '#64748b';
+        ctx.font = `500 ${storeSize}px ${FONT_SANS}`;
+        ctx.fillText(settings.storeName, x + pad, y + pad, innerW);
 
-        ctx.fillStyle = '#475569';
-        ctx.font = `500 15px ${FONT_SANS}`;
-        const packHint =
-          p.packUnit && p.packPrice ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}` : '';
-        ctx.fillText(`/${p.unit}${packHint}`, x + innerPad, y + cardH - innerPad - 40, qrX - x - innerPad - 8);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `700 ${nameSize}px ${FONT_SANS}`;
+        const nameLines = wrapTextLines(ctx, p.name, innerW).slice(0, isSmall ? 1 : 2);
+        const nameStartY = y + pad + storeSize + 3;
+        nameLines.forEach((line, lIdx) => {
+          ctx.fillText(line, x + pad, nameStartY + lIdx * (nameSize + 2));
+        });
+
+        if (codeType === 'barcode') {
+          const priceY = nameStartY + nameLines.length * (nameSize + 2) + 3;
+          ctx.fillStyle = '#0f766e';
+          ctx.font = `700 ${priceSize}px ${FONT_MONO}`;
+          const unitInline = `/${p.unit}`;
+          ctx.fillText(`${formatVND(p.sellPrice)} ${unitInline}`, x + pad, priceY, innerW);
+
+          const barTop = priceY + priceSize + 3;
+          const barH = Math.max(18, y + cardH - pad - 12 - barTop);
+          const barY = y + cardH - pad - barH - 12;
+          drawBarcodeOnCanvas(ctx, p.sku, x + pad, barY, innerW, barH);
+
+          ctx.fillStyle = '#475569';
+          ctx.font = `500 8.5px ${FONT_MONO}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(p.sku, x + cardW / 2, y + cardH - pad - 10, innerW);
+        } else {
+          const qrSize = Math.max(32, Math.min(Math.round(cardH * 0.48), Math.round(cardW * 0.36)));
+          const qrX = x + cardW - pad - qrSize;
+          const qrY = y + cardH - pad - qrSize - 11;
+          drawQrOnCanvas(ctx, p.sku, qrX, qrY, qrSize);
+
+          ctx.fillStyle = '#0f766e';
+          ctx.font = `700 ${priceSize}px ${FONT_MONO}`;
+          ctx.fillText(formatVND(p.sellPrice), x + pad, qrY + 4, qrX - x - pad - 6);
+
+          ctx.fillStyle = '#475569';
+          ctx.font = `500 ${isSmall ? 9 : 10.5}px ${FONT_SANS}`;
+          ctx.fillText(`/${p.unit}`, x + pad, qrY + priceSize + 7, qrX - x - pad - 6);
+
+          ctx.fillStyle = '#64748b';
+          ctx.font = `500 8.5px ${FONT_MONO}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(p.sku, x + cardW / 2, y + cardH - pad - 10, innerW);
+        }
       }
-
-      ctx.fillStyle = '#64748b';
-      ctx.font = `500 14px ${FONT_MONO}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(p.sku, x + cardW / 2, y + cardH - innerPad - 14);
     });
 
     if (page > 0) doc.addPage();
     doc.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297);
   }
 
-  const prefix = codeType === 'barcode' ? 'Tem-ma-vach' : 'Tem-QR';
-  const filename = `${prefix}-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const kindSlug = tagKind === 'shelf' ? 'Tem-gia-ke' : 'Tem-ma-hang';
+  const codeSlug = codeType === 'barcode' ? 'Ma-vach' : 'QR';
+  const filename = `${kindSlug}-${codeSlug}-${dims.widthMm}x${dims.heightMm}-${new Date().toISOString().slice(0, 10)}.pdf`;
   triggerPdfDownload(doc, filename);
   return filename;
 }

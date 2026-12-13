@@ -2,6 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Barcode,
   Camera,
+  CheckCircle2,
   Clock,
   FileCheck2,
   Minus,
@@ -17,20 +18,22 @@ import {
 } from 'lucide-react';
 import { resolveCartLinePricing } from '../hooks/useStoreState';
 import {
+  BankPaymentEvent,
   CartItem,
   Customer,
   EInvoiceConfig,
   Invoice,
-  PRODUCT_CATEGORIES,
   ParkedOrder,
   PaymentMethod,
   Product,
-  ProductCategory,
   StoreSettings,
+  mergeProductCategories,
 } from '../types/store';
+import { findMatchingBankPayment } from '../utils/bankPaymentMatch';
 import { formatVND, getExpiryStatus, getStockStatus } from '../utils/format';
-import { findProductMatchByScannedCode } from '../utils/barcode';
-import { buildVietQrPayload } from '../utils/vietqr';
+import { findProductMatchByScannedCode, normalizeScannedCode } from '../utils/barcode';
+import { createScannerBurstTracker } from '../utils/scannerBurst';
+import { buildQrForBankAccount, getPrimaryBankAccount, getQrProviderMeta, getStoreBankAccounts } from '../utils/vietqr';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface PosViewProps {
@@ -71,10 +74,10 @@ interface PosViewProps {
     buyerAddress?: string;
     buyerEmail?: string;
   }) => Invoice | null;
-  onReceiptCreated: (invoice: Invoice) => void;
+  onReceiptCreated: (invoice: Invoice, opts?: { skipSpeaker?: boolean }) => void;
   onOpenCameraScanner: () => void;
   onOpenHardwareModal: () => void;
-  onPrintTransferQr: (params: { amount: number; reference: string }) => void;
+  onPrintTransferQr: (params: { amount: number; reference: string; accountId?: string }) => void;
   onOpenBankSettings?: () => void;
   onToggleAutoEInvoice?: (enabled: boolean) => void;
   onOpenEInvoiceSettings?: () => void;
@@ -82,7 +85,16 @@ interface PosViewProps {
   speakerEnabled?: boolean;
   onToggleSpeaker?: (enabled: boolean) => void;
   onAnnounceTransferAmount?: (params: { amount: number; reference: string }) => void;
+  recentBankPayments?: BankPaymentEvent[];
+  onSimulateBankPayment?: (opts: {
+    amount: number;
+    reference?: string;
+    bankName?: string;
+  }) => Promise<BankPaymentEvent | null>;
   modalOpen?: boolean;
+  hideCameraScanner?: boolean;
+  hidAutoBurstFlush?: boolean;
+  onNotifyPhysicalScanner?: (code: string) => void;
 }
 
 export function PosView({
@@ -114,11 +126,16 @@ export function PosView({
   speakerEnabled = true,
   onToggleSpeaker,
   onAnnounceTransferAmount,
+  recentBankPayments = [],
+  onSimulateBankPayment,
   modalOpen = false,
+  hideCameraScanner = false,
+  hidAutoBurstFlush = true,
+  onNotifyPhysicalScanner,
 }: PosViewProps) {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [category, setCategory] = useState<'all' | ProductCategory>('all');
+  const [category, setCategory] = useState<string>('all');
   const [onlyInStock, setOnlyInStock] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [customerId, setCustomerId] = useState<string>('');
@@ -149,15 +166,40 @@ export function PosView({
   const [quickCustomerAddress, setQuickCustomerAddress] = useState('');
   const [quickCustError, setQuickCustError] = useState('');
 
-  // Stable pre-checkout VietQR reference (refreshed after each sale)
+  // Stable pre-checkout QR reference (refreshed after each sale)
   const [draftRef, setDraftRef] = useState(() => `TT-${Math.floor(1000 + Math.random() * 9000)}`);
+  const [qrSessionStartIso, setQrSessionStartIso] = useState<string>(() => new Date().toISOString());
+  const [simulatingTransfer, setSimulatingTransfer] = useState(false);
+  const [selectedBankId, setSelectedBankId] = useState<string>('');
+  const availableCategories = useMemo(() => mergeProductCategories(products), [products]);
+  const storeBankAccounts = useMemo(() => getStoreBankAccounts(settings), [settings]);
+  const activeTransferAccount = useMemo(
+    () => getPrimaryBankAccount(settings, selectedBankId || undefined),
+    [settings, selectedBankId]
+  );
+  const activeQrMeta = useMemo(
+    () => getQrProviderMeta(activeTransferAccount?.qrType),
+    [activeTransferAccount?.qrType]
+  );
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scanTimerRef = useRef<number | null>(null);
+  const searchBurstTrackerRef = useRef(
+    createScannerBurstTracker({
+      resetGapMs: 120,
+      minFastTransitionsForAutoFlush: 3,
+      minLengthForAutoFlush: 4,
+      minLengthForTerminator: 3,
+    })
+  );
+  const searchBurstTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (scanTimerRef.current !== null) {
         window.clearTimeout(scanTimerRef.current);
+      }
+      if (searchBurstTimerRef.current !== null) {
+        window.clearTimeout(searchBurstTimerRef.current);
       }
     };
   }, []);
@@ -228,6 +270,17 @@ export function PosView({
 
   const totalAmount = Math.max(0, subtotal - parsedDiscount);
 
+  const matchedBankPayment = useMemo(() => {
+    if (paymentMethod !== 'transfer' || totalAmount <= 0 || recentBankPayments.length === 0) {
+      return null;
+    }
+    return findMatchingBankPayment(recentBankPayments, {
+      amount: totalAmount,
+      reference: draftRef,
+      sinceIso: qrSessionStartIso,
+    });
+  }, [paymentMethod, totalAmount, recentBankPayments, draftRef, qrSessionStartIso]);
+
   const parsedCash = Number(cashInput.replace(/[^\d]/g, '')) || 0;
   const effectiveCashPaid = cashInput === '' ? totalAmount : parsedCash;
   const changeAmount =
@@ -297,6 +350,7 @@ export function PosView({
     });
 
     if (invoice) {
+      const alreadyAnnouncedViaQrWebhook = Boolean(matchedBankPayment);
       setCashInput('');
       setDiscountInput('');
       setDiscountMode('vnd');
@@ -309,7 +363,8 @@ export function PosView({
       setNeedVatDetails(false);
       setPaymentMethod('cash');
       setDraftRef(`TT-${Math.floor(1000 + Math.random() * 9000)}`);
-      onReceiptCreated(invoice);
+      setQrSessionStartIso(new Date().toISOString());
+      onReceiptCreated(invoice, { skipSpeaker: alreadyAnnouncedViaQrWebhook });
       window.setTimeout(() => searchInputRef.current?.focus(), 60);
     }
   };
@@ -336,20 +391,20 @@ export function PosView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter' && e.key !== 'Tab') return;
-    const q = search.trim();
-    if (!q) return;
+  const commitScannedSearchCode = (rawCode: string, allowSingleFilteredMatch: boolean): boolean => {
+    const q = normalizeScannedCode(rawCode);
+    if (!q) return false;
 
     const matched = findProductMatchByScannedCode(products, q);
     const targetMatch =
       matched ??
-      (e.key === 'Enter' && filteredProducts.length === 1
+      (allowSingleFilteredMatch && filteredProducts.length === 1
         ? { product: filteredProducts[0], unitMode: 'unit' as const }
         : null);
-    if (!targetMatch) return;
+    if (!targetMatch) {
+      return false;
+    }
 
-    e.preventDefault();
     const { product: target, unitMode } = targetMatch;
     const packSize =
       target.packUnit && target.packSize && target.packSize > 1 ? target.packSize : 1;
@@ -370,7 +425,7 @@ export function PosView({
             }).`,
         2600
       );
-      return;
+      return true;
     }
 
     onAddToCart(target.id, unitMode);
@@ -386,6 +441,66 @@ export function PosView({
       `Đã quét 1 ${unitLabel}: ${target.name} (+${formatVND(addedPrice)})`,
       2200
     );
+    return true;
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const clearBurstTimer = () => {
+      if (searchBurstTimerRef.current !== null) {
+        window.clearTimeout(searchBurstTimerRef.current);
+        searchBurstTimerRef.current = null;
+      }
+    };
+
+    const action = searchBurstTrackerRef.current.handleKey({
+      key: e.key,
+      timestampMs: Date.now(),
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+    });
+
+    if (action.type === 'commit') {
+      clearBurstTimer();
+      const clean = normalizeScannedCode(action.code);
+      if (action.wasFastBurst && clean) {
+        e.preventDefault();
+        onNotifyPhysicalScanner?.(clean);
+        if (!commitScannedSearchCode(clean, false)) {
+          setSearch('');
+          showScanNotice(`Không tìm thấy sản phẩm có mã: ${clean}`, 2600);
+        }
+        return;
+      }
+    } else if (action.type === 'reset') {
+      clearBurstTimer();
+    } else if (
+      action.type === 'buffering' &&
+      action.scheduleAutoFlush &&
+      hidAutoBurstFlush
+    ) {
+      clearBurstTimer();
+      searchBurstTimerRef.current = window.setTimeout(() => {
+        const flushed = searchBurstTrackerRef.current.flushOnIdle();
+        if (flushed.type === 'commit') {
+          const clean = normalizeScannedCode(flushed.code);
+          if (clean.length >= 4) {
+            onNotifyPhysicalScanner?.(clean);
+            if (!commitScannedSearchCode(clean, false)) {
+              setSearch('');
+              showScanNotice(`Không tìm thấy sản phẩm có mã: ${clean}`, 2600);
+            }
+          }
+        }
+      }, 115);
+    }
+
+    if (e.key !== 'Enter' && e.key !== 'Tab') return;
+    const q = search.trim();
+    if (!q) return;
+    if (commitScannedSearchCode(q, e.key === 'Enter')) {
+      e.preventDefault();
+    }
   };
 
   const handleParkOrder = () => {
@@ -545,14 +660,16 @@ export function PosView({
                 <Plus className="w-3.5 h-3.5" />
                 Món ngoài danh mục
               </button>
-              <button
-                type="button"
-                onClick={onOpenCameraScanner}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 transition-colors whitespace-nowrap"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                Quét Camera
-              </button>
+              {!hideCameraScanner && (
+                <button
+                  type="button"
+                  onClick={onOpenCameraScanner}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 transition-colors whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  Quét Camera
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenHardwareModal}
@@ -582,7 +699,7 @@ export function PosView({
               >
                 Tất cả ({products.length})
               </button>
-              {PRODUCT_CATEGORIES.map((cat) => (
+              {availableCategories.map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -1039,6 +1156,9 @@ export function PosView({
                   type="button"
                   onClick={() => {
                     setPaymentMethod(m.id);
+                    if (m.id === 'transfer' && paymentMethod !== 'transfer') {
+                      setQrSessionStartIso(new Date().toISOString());
+                    }
                     setErrorMsg('');
                   }}
                   className={`py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
@@ -1054,28 +1174,58 @@ export function PosView({
           </div>
 
           {paymentMethod === 'transfer' &&
-            (settings.bankAccount ? (
+            (activeTransferAccount ? (
               <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2.5">
+                {storeBankAccounts.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {storeBankAccounts.map((acc) => {
+                      const meta = getQrProviderMeta(acc.qrType);
+                      const isActive = activeTransferAccount.id === acc.id;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => setSelectedBankId(acc.id)}
+                          className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
+                            isActive
+                              ? 'bg-teal-700 text-white border-teal-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {meta.shortLabel} · {acc.bankName || acc.accountNumber || acc.merchantId}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="flex items-center gap-3">
                   <QrCodeSvg
-                    value={buildVietQrPayload({
-                      bankName: settings.bankName,
-                      accountNumber: settings.bankAccount,
+                    value={buildQrForBankAccount({
+                      account: activeTransferAccount,
+                      fallbackSettings: settings,
                       amount: totalAmount > 0 ? totalAmount : undefined,
                       purpose: `THANH TOAN ${draftRef}`,
                     })}
                     size={96}
-                    label="Mã VietQR chuyển khoản"
+                    label={`Mã ${activeQrMeta.shortLabel} chuyển khoản`}
                   />
                   <div className="text-xs space-y-0.5 min-w-0 flex-1">
-                    <p className="font-semibold text-slate-800">Quét VietQR để chuyển khoản</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-semibold text-slate-800">
+                        Quét {activeQrMeta.shortLabel} để chuyển khoản
+                      </p>
+                      <span className="text-[10px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded px-1.5 py-0.5">
+                        {activeQrMeta.currencyLabel}
+                      </span>
+                    </div>
                     <p className="text-slate-600">
-                      {settings.bankName} ·{' '}
+                      {activeTransferAccount.bankName || activeQrMeta.shortLabel} ·{' '}
                       <span className="font-mono-tabular font-semibold text-slate-900">
-                        {settings.bankAccount}
+                        {activeTransferAccount.accountNumber || activeTransferAccount.merchantId}
                       </span>
                     </p>
-                    <p className="text-slate-500 truncate">{settings.bankOwner}</p>
+                    <p className="text-slate-500 truncate">{activeTransferAccount.accountOwner}</p>
                     {totalAmount > 0 && (
                       <p className="font-mono-tabular font-semibold text-teal-700 pt-0.5">
                         Số tiền: {formatVND(totalAmount)}
@@ -1083,7 +1233,30 @@ export function PosView({
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                {matchedBankPayment && (
+                  <div className="bg-emerald-50 border border-emerald-300 rounded-md p-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      <div className="text-xs text-emerald-950 min-w-0">
+                        <p className="font-semibold">
+                          Đã nhận {formatVND(matchedBankPayment.amount)} qua {matchedBankPayment.bankName}
+                        </p>
+                        <p className="text-[11px] text-emerald-800 truncate font-mono-tabular">
+                          ND: {matchedBankPayment.reference || draftRef}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCheckout}
+                      className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800 shrink-0 whitespace-nowrap"
+                    >
+                      Chốt đơn ngay
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
                     disabled={totalAmount <= 0}
@@ -1091,9 +1264,10 @@ export function PosView({
                       onPrintTransferQr({
                         amount: totalAmount,
                         reference: draftRef,
+                        accountId: activeTransferAccount.id,
                       })
                     }
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                    className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                   >
                     <Printer className="w-3.5 h-3.5" />
                     In phiếu QR ({formatVND(totalAmount)})
@@ -1115,7 +1289,37 @@ export function PosView({
                       Đọc loa
                     </button>
                   )}
+                  {onSimulateBankPayment && !matchedBankPayment && totalAmount > 0 && (
+                    <button
+                      type="button"
+                      disabled={simulatingTransfer}
+                      onClick={() => {
+                        setSimulatingTransfer(true);
+                        void onSimulateBankPayment({
+                          amount: totalAmount,
+                          reference: draftRef,
+                          bankName: activeTransferAccount.bankName || activeQrMeta.shortLabel,
+                        }).finally(() => setSimulatingTransfer(false));
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50 transition-colors"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {simulatingTransfer ? 'Đang báo nhận tiền...' : 'Giả lập khách đã quét QR'}
+                    </button>
+                  )}
                 </div>
+                {onOpenBankSettings && storeBankAccounts.length <= 1 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                    <span>Hỗ trợ VietQR, VNPay, ViettelPay, Payoo, ThaiQR</span>
+                    <button
+                      type="button"
+                      onClick={onOpenBankSettings}
+                      className="text-teal-800 font-semibold hover:underline"
+                    >
+                      Thêm TK khác
+                    </button>
+                  </div>
+                )}
                 {onToggleSpeaker && (
                   <label className="flex items-center justify-between text-[11px] text-slate-600 pt-1 border-t border-slate-200 cursor-pointer">
                     <span>Tự động đọc loa thông báo khi chốt đơn chuyển khoản</span>
@@ -1131,7 +1335,7 @@ export function PosView({
             ) : (
               <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs space-y-1.5">
                 <p className="font-medium text-amber-800">
-                  Chưa cấu hình tài khoản ngân hàng để tạo mã VietQR.
+                  Chưa cấu hình tài khoản ngân hàng / ví QR (VietQR, VNPay, ViettelPay, Payoo, ThaiQR).
                 </p>
                 {onOpenBankSettings ? (
                   <button
@@ -1139,7 +1343,7 @@ export function PosView({
                     onClick={onOpenBankSettings}
                     className="text-teal-800 font-semibold hover:underline"
                   >
-                    Đi tới Cài đặt tài khoản ngân hàng
+                    Đi tới Cài đặt tài khoản ngân hàng &amp; QR
                   </button>
                 ) : (
                   <p className="text-amber-700">

@@ -172,34 +172,158 @@ export function encodeBarcode(rawValue: string): EncodedBarcode {
   };
 }
 
+// AIM symbology prefixes emitted by USB HID / Serial / Bluetooth barcode & QR scanners:
+// ]A0..Code39, ]C0..Code128/GS1-128, ]E0..EAN/UPC, ]F0..Codabar, ]G0..Code93,
+// ]I0..ITF, ]L0..PDF417, ]Q0..QR, ]d0..DataMatrix, ]e0..GS1 DataBar, ]z0..Aztec, ]U0..MaxiCode
+const AIM_PREFIX_REGEX = /^\](?:[A-Za-z][0-9A-Za-z])/;
+
 export function normalizeScannedCode(rawValue: string): string {
-  // Strip STX/ETX/control chars and common AIM symbology prefixes (]C1, ]E0, ]E4, ]Q1, ]d2, ]I1)
-  return rawValue
+  // Preserve GS1 FNC1/GS (\u001d) temporarily as pipe-like marker only after stripping STX/ETX/CR/LF
+  const cleaned = rawValue
+    .replace(/\u001d/g, ' ')
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .trim()
-    .replace(/^\](?:C1|E0|E4|Q1|d2|I1)/i, '')
+    .replace(AIM_PREFIX_REGEX, '')
     .trim();
+  return cleaned;
+}
+
+/**
+ * Extract prioritized product code candidates from modern 1D barcodes & 2D QR payloads:
+ * - Raw SKU / EAN-13 / EAN-8 / UPC-A / UPC-E / Code128 / Code39 / Code93 / ITF / Codabar
+ * - Label QR JSON: {"sku":"8934563138165",...} or single-quoted TSPL QR {'sku':'...'}
+ * - URL QR: https://example.com/p/8934563138165 or ?sku=... / ?code=... / ?barcode=...
+ * - GS1-128 / GS1 DataMatrix / GS1 QR AI (01): (01)08934563138165... or 0108934563138165...
+ * - Key-value QR: SKU:8934563138165 / MA=8934563138165 / BARCODE:8934563138165
+ */
+export function extractCandidateCodesFromScan(rawScan: string): string[] {
+  const base = normalizeScannedCode(rawScan);
+  if (!base) return [];
+
+  const candidates: string[] = [];
+  const pushUnique = (val: string | undefined | null) => {
+    const trimmed = (val ?? '').trim();
+    if (!trimmed) return;
+    if (!candidates.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
+      candidates.push(trimmed);
+    }
+  };
+
+  pushUnique(base);
+
+  // 1. JSON or single-quoted JSON object QR payload
+  if (
+    (base.startsWith('{') && base.endsWith('}')) ||
+    (base.startsWith('"{') && base.endsWith('}"'))
+  ) {
+    try {
+      const normalizedJson = base.startsWith('"{')
+        ? JSON.parse(base)
+        : base.includes("'sku'") || base.includes("':")
+          ? base.replace(/'/g, '"')
+          : base;
+      const obj =
+        typeof normalizedJson === 'string'
+          ? (JSON.parse(normalizedJson) as Record<string, unknown>)
+          : (normalizedJson as Record<string, unknown>);
+      if (obj && typeof obj === 'object') {
+        for (const key of ['sku', 'barcode', 'code', 'gtin', 'ean', 'packSku', 'id']) {
+          const val = obj[key];
+          if (typeof val === 'string' || typeof val === 'number') {
+            pushUnique(String(val));
+          }
+        }
+      }
+    } catch {
+      // Fallback regex if malformed JSON with unescaped characters
+      const skuMatch = base.match(/["']?(?:sku|barcode|code|gtin)["']?\s*[:=]\s*["']([^"'}]+)["']/i);
+      if (skuMatch?.[1]) pushUnique(skuMatch[1]);
+    }
+  }
+
+  // 2. URL QR payload
+  if (/^https?:\/\//i.test(base) || /^www\./i.test(base)) {
+    try {
+      const url = new URL(/^www\./i.test(base) ? `https://${base}` : base);
+      for (const param of ['sku', 'barcode', 'code', 'gtin', 'ean', 'sp', 'id', 'p']) {
+        pushUnique(url.searchParams.get(param));
+      }
+      const segments = url.pathname.split('/').filter(Boolean);
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg) pushUnique(decodeURIComponent(lastSeg));
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  // 3. GS1 AI (01) GTIN-14 -> GTIN-14 & EAN-13 (13 digits without leading 0)
+  const gs1ParenMatch = base.match(/\(01\)\s*(\d{14})/);
+  if (gs1ParenMatch?.[1]) {
+    const gtin14 = gs1ParenMatch[1];
+    pushUnique(gtin14);
+    if (gtin14.startsWith('0')) {
+      pushUnique(gtin14.slice(1));
+    }
+  } else {
+    const compactDigits = base.replace(/\s+/g, '');
+    if (/^01\d{14}/.test(compactDigits) && compactDigits.length >= 16) {
+      const gtin14 = compactDigits.slice(2, 16);
+      pushUnique(gtin14);
+      if (gtin14.startsWith('0')) {
+        pushUnique(gtin14.slice(1));
+      }
+    }
+  }
+
+  // 4. Key-value text QR (e.g. SKU: 893... or MA=893... or BARCODE=...)
+  const kvMatch = base.match(/^(?:sku|barcode|ean|gtin|ma|code)\s*[:=]\s*([^\s;|,]+)/i);
+  if (kvMatch?.[1]) {
+    pushUnique(kvMatch[1]);
+  }
+
+  // 5. Space-separated or pipe-separated tokens (if raw contained GS1 segments or "SKU|NAME")
+  if (base.includes('|')) {
+    const firstToken = base.split('|')[0]?.trim();
+    if (firstToken && firstToken.length >= 3) {
+      pushUnique(firstToken);
+    }
+  }
+
+  return candidates;
+}
+
+function doesNormalizedTokenMatch(a: string, b: string): boolean {
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  if (!left || !right) return false;
+  if (left === right) return true;
+
+  // Numeric barcodes across UPC-E/UPC-A (12), EAN-13 (13), GTIN-14 (14), ITF-14 (14), EAN-8 (8)
+  if (/^\d{6,14}$/.test(left) && /^\d{6,14}$/.test(right)) {
+    if (left.length >= 12 && left.length <= 13 && right.length >= 12 && right.length <= 13) {
+      const encA = encodeBarcode(left);
+      const encB = encodeBarcode(right);
+      if (encA.format === 'EAN-13' && encB.format === 'EAN-13' && encA.text === encB.text) {
+        return true;
+      }
+      if (encA.format === 'EAN-13' && encA.text === right) return true;
+      if (encB.format === 'EAN-13' && encB.text === left) return true;
+    }
+    // UPC-A (12) <-> EAN-13 (0 + 12) <-> GTIN-14 (0 + 13)
+    const strippedA = left.replace(/^0+/, '');
+    const strippedB = right.replace(/^0+/, '');
+    if (strippedA.length >= 6 && strippedA === strippedB) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function doesSkuMatchScan(sku: string, rawScan: string): boolean {
-  const a = normalizeScannedCode(sku).toLowerCase();
-  const b = normalizeScannedCode(rawScan).toLowerCase();
-  if (!a || !b) return false;
-  if (a === b) return true;
-
-  // Match 12-digit stored SKU against scanned 13-digit EAN-13 (with computed check digit) or vice versa
-  if (/^\d{12,13}$/.test(a) && /^\d{12,13}$/.test(b)) {
-    const encA = encodeBarcode(a);
-    const encB = encodeBarcode(b);
-    if (encA.format === 'EAN-13' && encB.format === 'EAN-13' && encA.text === encB.text) {
-      return true;
-    }
-    if (encA.format === 'EAN-13' && encA.text === b) return true;
-    if (encB.format === 'EAN-13' && encB.text === a) return true;
-    // Match UPC-A (12 digits) vs EAN-13 (0 + 12 digits)
-    if (a.replace(/^0+/, '') === b.replace(/^0+/, '')) return true;
-  }
-  return false;
+  const normSku = normalizeScannedCode(sku);
+  if (!normSku) return false;
+  const candidates = extractCandidateCodesFromScan(rawScan);
+  return candidates.some((cand) => doesNormalizedTokenMatch(normSku, cand));
 }
 
 export interface ScannedProductMatch<T> {
@@ -215,37 +339,43 @@ export function findProductMatchByScannedCode<
     packSize?: number;
   },
 >(products: T[], rawScan: string): ScannedProductMatch<T> | undefined {
-  const normalized = normalizeScannedCode(rawScan);
-  const clean = normalized.toLowerCase();
-  if (!clean) return undefined;
+  const candidates = extractCandidateCodesFromScan(rawScan);
+  if (candidates.length === 0) return undefined;
 
   const hasPack = (p: T) =>
     Boolean(p.packUnit) && typeof p.packSize === 'number' && p.packSize > 1;
 
-  const exactPack = products.find(
-    (p) => p.packSku && normalizeScannedCode(p.packSku).toLowerCase() === clean
-  );
-  if (exactPack) {
-    return { product: exactPack, unitMode: hasPack(exactPack) ? 'pack' : 'unit' };
+  for (const cand of candidates) {
+    const clean = cand.toLowerCase();
+    const exactPack = products.find(
+      (p) => p.packSku && normalizeScannedCode(p.packSku).toLowerCase() === clean
+    );
+    if (exactPack) {
+      return { product: exactPack, unitMode: hasPack(exactPack) ? 'pack' : 'unit' };
+    }
+
+    const exactUnit = products.find(
+      (p) => normalizeScannedCode(p.sku).toLowerCase() === clean
+    );
+    if (exactUnit) {
+      return { product: exactUnit, unitMode: 'unit' };
+    }
   }
 
-  const exactUnit = products.find(
-    (p) => normalizeScannedCode(p.sku).toLowerCase() === clean
-  );
-  if (exactUnit) {
-    return { product: exactUnit, unitMode: 'unit' };
-  }
+  for (const cand of candidates) {
+    const fuzzyPack = products.find(
+      (p) => p.packSku && doesNormalizedTokenMatch(normalizeScannedCode(p.packSku), cand)
+    );
+    if (fuzzyPack) {
+      return { product: fuzzyPack, unitMode: hasPack(fuzzyPack) ? 'pack' : 'unit' };
+    }
 
-  const fuzzyPack = products.find(
-    (p) => p.packSku && doesSkuMatchScan(p.packSku, normalized)
-  );
-  if (fuzzyPack) {
-    return { product: fuzzyPack, unitMode: hasPack(fuzzyPack) ? 'pack' : 'unit' };
-  }
-
-  const fuzzyUnit = products.find((p) => doesSkuMatchScan(p.sku, normalized));
-  if (fuzzyUnit) {
-    return { product: fuzzyUnit, unitMode: 'unit' };
+    const fuzzyUnit = products.find((p) =>
+      doesNormalizedTokenMatch(normalizeScannedCode(p.sku), cand)
+    );
+    if (fuzzyUnit) {
+      return { product: fuzzyUnit, unitMode: 'unit' };
+    }
   }
 
   return undefined;

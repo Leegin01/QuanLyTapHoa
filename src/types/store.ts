@@ -1,10 +1,4 @@
-export type ProductCategory =
-  | 'Đồ uống'
-  | 'Thực phẩm khô'
-  | 'Gia vị'
-  | 'Bánh kẹo'
-  | 'Hoá mỹ phẩm'
-  | 'Khác';
+export type ProductCategory = string;
 
 export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Đồ uống',
@@ -14,6 +8,46 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Hoá mỹ phẩm',
   'Khác',
 ];
+
+export function mergeProductCategories(
+  products: Array<{ category?: string }>
+): ProductCategory[] {
+  const seen = new Set<string>();
+  const result: ProductCategory[] = [];
+  const pushUnique = (raw: string | undefined) => {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(clean);
+  };
+
+  for (const cat of PRODUCT_CATEGORIES) {
+    if (cat !== 'Khác') {
+      pushUnique(cat);
+    }
+  }
+  for (const p of products) {
+    if (p.category && p.category.trim().toLowerCase() !== 'khác') {
+      pushUnique(p.category);
+    }
+  }
+  pushUnique('Khác');
+  return result;
+}
+
+export interface BankPaymentEvent {
+  id: string;
+  amount: number;
+  content: string;
+  reference: string;
+  bankName: string;
+  accountNumber: string;
+  provider: string;
+  receivedAt: string;
+  simulated?: boolean;
+}
 
 export interface Product {
   id: string;
@@ -276,6 +310,24 @@ export interface ActiveShift {
   note: string;
 }
 
+export type QrPaymentProvider =
+  | 'vietqr'
+  | 'vnpay'
+  | 'viettelpay'
+  | 'payoo'
+  | 'thaiqr';
+
+export interface StoreBankAccount {
+  id: string;
+  qrType: QrPaymentProvider;
+  bankName: string;
+  accountNumber: string;
+  accountOwner: string;
+  merchantId?: string;
+  terminalId?: string;
+  isDefault?: boolean;
+}
+
 export interface StoreSettings {
   storeName: string;
   phone: string;
@@ -283,6 +335,8 @@ export interface StoreSettings {
   bankName: string;
   bankAccount: string;
   bankOwner: string;
+  bankAccounts?: StoreBankAccount[];
+  defaultBankAccountId?: string;
   openingCash: number;
   githubRepo?: string;
   githubBranch?: string;

@@ -13,7 +13,7 @@ import { ActiveView } from '../types/store';
 interface GuideViewProps {
   onNavigate: (view: ActiveView) => void;
   onOpenHardwareModal: () => void;
-  onOpenCameraScanner: () => void;
+  onOpenCameraScanner?: () => void;
   onOpenResetModal?: () => void;
 }
 
@@ -312,14 +312,16 @@ export function GuideView({
               <Printer className="w-3.5 h-3.5 text-teal-700" />
               Cấu hình máy in
             </button>
-            <button
-              type="button"
-              onClick={onOpenCameraScanner}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Camera className="w-3.5 h-3.5 text-teal-700" />
-              Thử quét Camera
-            </button>
+            {onOpenCameraScanner && (
+              <button
+                type="button"
+                onClick={onOpenCameraScanner}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Camera className="w-3.5 h-3.5 text-teal-700" />
+                Thử quét Camera
+              </button>
+            )}
             {onOpenResetModal && (
               <button
                 type="button"

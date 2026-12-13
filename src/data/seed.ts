@@ -20,6 +20,8 @@ function addDaysYmd(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+export const DEFAULT_GITHUB_REPO = 'Leegin01/QuanLyTapHoa';
+
 export const SEED_SETTINGS: StoreSettings = {
   storeName: 'Tạp Hoá Minh Tâm',
   phone: '0908 412 639',
@@ -27,7 +29,20 @@ export const SEED_SETTINGS: StoreSettings = {
   bankName: 'Vietcombank',
   bankAccount: '1014 8829 3310',
   bankOwner: 'NGUYEN MINH TAM',
+  bankAccounts: [
+    {
+      id: 'bank-vcb-1',
+      qrType: 'vietqr',
+      bankName: 'Vietcombank',
+      accountNumber: '1014 8829 3310',
+      accountOwner: 'NGUYEN MINH TAM',
+      isDefault: true,
+    },
+  ],
+  defaultBankAccountId: 'bank-vcb-1',
   openingCash: 1000000,
+  githubRepo: DEFAULT_GITHUB_REPO,
+  githubBranch: 'main',
 };
 
 export const SEED_EINVOICE_CONFIG: EInvoiceConfig = {

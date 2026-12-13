@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ALL_STAFF_PERMISSIONS,
+  DEFAULT_GITHUB_REPO,
   ROLE_DEFAULT_PERMISSIONS,
   SEED_CASHBOOK_ENTRIES,
   SEED_CUSTOMERS,
@@ -28,6 +29,7 @@ import {
   ParkedOrder,
   PaymentMethod,
   Product,
+  QrPaymentProvider,
   ShiftClosingRecord,
   StaffMember,
   StaffPermission,
@@ -35,10 +37,23 @@ import {
   StockAdjustmentReason,
   StockAdjustmentRecord,
   StockInRecord,
+  StoreBankAccount,
   StoreSettings,
 } from '../types/store';
 import { getPaymentMethodLabel } from '../utils/format';
 import { hashStaffPin, isValidPinInput, verifyStaffPin } from '../utils/pinHash';
+import {
+  LocalStorageMetadata,
+  attachLocalSaveTimestamp,
+  getInitialWindowsStorageMetadata,
+  isWindowsFolderSyncSupported,
+  linkAndSyncWindowsFolder,
+  loadFromDesktopDisk,
+  openElectronLocalDataFolder,
+  persistToLocalWindowsStorage,
+  pickAuthoritativePayload,
+  unlinkWindowsSyncFolder,
+} from '../utils/windowsLocalStorage';
 
 const STORAGE_KEY = 'quan_ly_tap_hoa_v2_2';
 const LEGACY_KEYS = ['quan_ly_tap_hoa_v2_1', 'quan_ly_tap_hoa_v2_0', 'quan_ly_tap_hoa_v1_1'];
@@ -144,7 +159,10 @@ function sanitizeProducts(list: unknown): Product[] | null {
       id: p.id,
       sku: typeof p.sku === 'string' && p.sku ? p.sku : p.id,
       name: p.name,
-      category: p.category || 'Thực phẩm khô',
+      category:
+        typeof p.category === 'string' && p.category.trim()
+          ? p.category.trim()
+          : 'Khác',
       unit: typeof p.unit === 'string' && p.unit ? p.unit : 'Cái',
       costPrice: nonNegNum(p.costPrice, 0),
       sellPrice: nonNegNum(p.sellPrice, 0),
@@ -301,11 +319,83 @@ function buildSanitizedState(
             note: String(parsed.activeShift.note || ''),
           }
         : null,
-    settings: {
-      ...SEED_SETTINGS,
-      ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
-      openingCash: nonNegNum(parsed.settings?.openingCash, SEED_SETTINGS.openingCash),
-    },
+    settings: (() => {
+      const rawSettings =
+        parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : ({} as Partial<StoreSettings>);
+      const validQrTypes: QrPaymentProvider[] = ['vietqr', 'vnpay', 'viettelpay', 'payoo', 'thaiqr'];
+      const rawBankAccounts = Array.isArray(rawSettings.bankAccounts)
+        ? rawSettings.bankAccounts
+            .filter(
+              (acc): acc is StoreBankAccount =>
+                Boolean(acc && typeof acc === 'object' && typeof acc.id === 'string')
+            )
+            .map((acc) => ({
+              id: acc.id,
+              qrType: validQrTypes.includes(acc.qrType) ? acc.qrType : ('vietqr' as QrPaymentProvider),
+              bankName: String(acc.bankName || ''),
+              accountNumber: String(acc.accountNumber || ''),
+              accountOwner: String(acc.accountOwner || ''),
+              merchantId: typeof acc.merchantId === 'string' && acc.merchantId ? acc.merchantId : undefined,
+              terminalId: typeof acc.terminalId === 'string' && acc.terminalId ? acc.terminalId : undefined,
+              isDefault: Boolean(acc.isDefault),
+            }))
+        : undefined;
+      const legacyBankAccount =
+        typeof rawSettings.bankAccount === 'string'
+          ? rawSettings.bankAccount
+          : fallbackToSeeds
+            ? SEED_SETTINGS.bankAccount
+            : '';
+      const legacyBankName =
+        typeof rawSettings.bankName === 'string'
+          ? rawSettings.bankName
+          : fallbackToSeeds
+            ? SEED_SETTINGS.bankName
+            : 'Vietcombank';
+      const legacyBankOwner =
+        typeof rawSettings.bankOwner === 'string'
+          ? rawSettings.bankOwner
+          : fallbackToSeeds
+            ? SEED_SETTINGS.bankOwner
+            : '';
+      const normalizedAccounts =
+        rawBankAccounts && rawBankAccounts.length > 0
+          ? rawBankAccounts
+          : legacyBankAccount.trim()
+            ? [
+                {
+                  id: 'bank-primary-1',
+                  qrType: 'vietqr' as QrPaymentProvider,
+                  bankName: legacyBankName,
+                  accountNumber: legacyBankAccount.trim(),
+                  accountOwner: legacyBankOwner,
+                  isDefault: true,
+                },
+              ]
+            : [];
+      const primaryAcc =
+        normalizedAccounts.find((a) => a.id === rawSettings.defaultBankAccountId) ??
+        normalizedAccounts.find((a) => a.isDefault) ??
+        normalizedAccounts[0];
+      return {
+        ...SEED_SETTINGS,
+        ...rawSettings,
+        bankName: primaryAcc?.bankName ?? legacyBankName,
+        bankAccount: primaryAcc?.accountNumber ?? legacyBankAccount,
+        bankOwner: primaryAcc?.accountOwner ?? legacyBankOwner,
+        bankAccounts: normalizedAccounts,
+        defaultBankAccountId: primaryAcc?.id ?? rawSettings.defaultBankAccountId,
+        openingCash: nonNegNum(rawSettings.openingCash, SEED_SETTINGS.openingCash),
+        githubRepo:
+          typeof rawSettings.githubRepo === 'string' && rawSettings.githubRepo.trim()
+            ? rawSettings.githubRepo.trim()
+            : DEFAULT_GITHUB_REPO,
+        githubBranch:
+          typeof rawSettings.githubBranch === 'string' && rawSettings.githubBranch.trim()
+            ? rawSettings.githubBranch.trim()
+            : 'main',
+      };
+    })(),
     eInvoiceConfig: {
       ...SEED_EINVOICE_CONFIG,
       ...(parsed.eInvoiceConfig && typeof parsed.eInvoiceConfig === 'object'
@@ -374,7 +464,11 @@ function createBlankState(): PersistedState {
       bankName: 'Vietcombank',
       bankAccount: '',
       bankOwner: '',
+      bankAccounts: [],
+      defaultBankAccountId: undefined,
       openingCash: 0,
+      githubRepo: DEFAULT_GITHUB_REPO,
+      githubBranch: 'main',
     },
     eInvoiceConfig: {
       ...SEED_EINVOICE_CONFIG,
@@ -489,6 +583,14 @@ export function useStoreState() {
   const [state, setState] = useState<PersistedState>(loadInitialState);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [storageWarning, setStorageWarning] = useState<string>('');
+  const [localStorageMeta, setLocalStorageMeta] = useState<LocalStorageMetadata>(() => ({
+    mode:
+      typeof window !== 'undefined' && window.desktopRuntime?.isElectron
+        ? 'electron_disk'
+        : 'browser_local',
+    isElectron: Boolean(typeof window !== 'undefined' && window.desktopRuntime?.isElectron),
+    folderSyncSupported: isWindowsFolderSyncSupported(),
+  }));
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -497,6 +599,7 @@ export function useStoreState() {
 
   const persistTimerRef = useRef<number | null>(null);
   const lastPersistedStateRef = useRef<PersistedState>(state);
+  const saveRevisionRef = useRef(1);
 
   const flushPersistState = (target: PersistedState = stateRef.current) => {
     if (persistTimerRef.current !== null) {
@@ -504,8 +607,10 @@ export function useStoreState() {
       persistTimerRef.current = null;
     }
     if (lastPersistedStateRef.current === target) return;
+    saveRevisionRef.current += 1;
+    const serialized = attachLocalSaveTimestamp(target, saveRevisionRef.current);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(target));
+      localStorage.setItem(STORAGE_KEY, serialized);
       lastPersistedStateRef.current = target;
       setStorageWarning((prev) => (prev ? '' : prev));
     } catch {
@@ -513,7 +618,66 @@ export function useStoreState() {
         'Bộ nhớ trình duyệt đã đầy — không thể tự động lưu thêm thay đổi. Vui lòng tải tệp sao lưu JSON ngay trong mục Báo cáo & Cài đặt.'
       );
     }
+
+    void persistToLocalWindowsStorage(serialized).then((res) => {
+      if (res.ok) {
+        setLocalStorageMeta((prev) => ({
+          ...prev,
+          mode: res.mode,
+          dataDir: res.dataDir ?? prev.dataDir,
+          storeFilePath: res.storeFilePath ?? prev.storeFilePath,
+          folderName: res.folderName ?? prev.folderName,
+          lastSavedAt: res.savedAt ?? new Date().toISOString(),
+        }));
+      }
+    });
   };
+
+  // Hydrate metadata & recover directly from customer's Windows local disk (Electron app) if available
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const meta = await getInitialWindowsStorageMetadata();
+      if (!cancelled) {
+        setLocalStorageMeta((prev) => ({ ...prev, ...meta }));
+      }
+
+      if (window.desktopRuntime?.isElectron) {
+        const disk = await loadFromDesktopDisk();
+        if (cancelled) return;
+        const browserRaw = localStorage.getItem(STORAGE_KEY);
+        const picked = pickAuthoritativePayload({
+          browserRaw,
+          diskRaw: disk.payload,
+        });
+        if (picked.source === 'disk' && picked.payload) {
+          try {
+            const parsed = JSON.parse(picked.payload) as Partial<PersistedState>;
+            const sanitized = buildSanitizedState(parsed, true);
+            if (sanitized && !cancelled) {
+              lastPersistedStateRef.current = sanitized;
+              stateRef.current = sanitized;
+              setState(sanitized);
+              try {
+                localStorage.setItem(STORAGE_KEY, picked.payload);
+              } catch {
+                // ignore
+              }
+            }
+          } catch {
+            // ignore corrupted disk JSON
+          }
+        } else if (browserRaw || !disk.payload) {
+          // Ensure initial Windows disk file exists on first Electron launch
+          const initialPayload = browserRaw || attachLocalSaveTimestamp(stateRef.current, 1);
+          void persistToLocalWindowsStorage(initialPayload);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (lastPersistedStateRef.current === state) return;
@@ -545,6 +709,33 @@ export function useStoreState() {
   }, []);
 
   const clearStorageWarning = () => setStorageWarning('');
+
+  const linkWindowsBackupFolder = async () => {
+    const serialized = attachLocalSaveTimestamp(stateRef.current, saveRevisionRef.current + 1);
+    const res = await linkAndSyncWindowsFolder(serialized);
+    if (res.ok && res.folderName) {
+      setLocalStorageMeta((prev) => ({
+        ...prev,
+        mode: 'windows_folder',
+        folderName: res.folderName,
+        lastSavedAt: new Date().toISOString(),
+      }));
+    }
+    return res;
+  };
+
+  const unlinkWindowsBackupFolder = async () => {
+    await unlinkWindowsSyncFolder();
+    setLocalStorageMeta((prev) => ({
+      ...prev,
+      mode: prev.isElectron ? 'electron_disk' : 'browser_local',
+      folderName: undefined,
+    }));
+  };
+
+  const openWindowsDataFolder = async (): Promise<boolean> => {
+    return openElectronLocalDataFolder();
+  };
 
   const getProductCartBaseQty = (items: CartItem[], productId: string, excludePackMode?: 'unit' | 'pack') => {
     const product = stateRef.current.products.find((p) => p.id === productId);
@@ -1880,16 +2071,19 @@ export function useStoreState() {
       persistTimerRef.current = null;
     }
     const fresh = createDemoState();
+    saveRevisionRef.current += 1;
+    const serialized = attachLocalSaveTimestamp(fresh, saveRevisionRef.current);
     try {
       for (const k of LEGACY_KEYS) {
         localStorage.removeItem(k);
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+      localStorage.setItem(STORAGE_KEY, serialized);
       lastPersistedStateRef.current = fresh;
       setStorageWarning('');
     } catch {
       // Ignore storage errors
     }
+    void persistToLocalWindowsStorage(serialized);
     stateRef.current = fresh;
     cartRef.current = [];
     setState(fresh);
@@ -1926,16 +2120,19 @@ export function useStoreState() {
       persistTimerRef.current = null;
     }
     const blank = createBlankState();
+    saveRevisionRef.current += 1;
+    const serialized = attachLocalSaveTimestamp(blank, saveRevisionRef.current);
     try {
       for (const k of LEGACY_KEYS) {
         localStorage.removeItem(k);
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(blank));
+      localStorage.setItem(STORAGE_KEY, serialized);
       lastPersistedStateRef.current = blank;
       setStorageWarning('');
     } catch {
       // Ignore storage errors
     }
+    void persistToLocalWindowsStorage(serialized);
     stateRef.current = blank;
     cartRef.current = [];
     setState(blank);
@@ -1962,6 +2159,10 @@ export function useStoreState() {
     cart,
     storageWarning,
     clearStorageWarning,
+    localStorageMeta,
+    linkWindowsBackupFolder,
+    unlinkWindowsBackupFolder,
+    openWindowsDataFolder,
     addToCart,
     addCustomCartItem,
     updateCartQuantity,

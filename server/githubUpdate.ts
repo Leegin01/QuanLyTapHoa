@@ -53,6 +53,8 @@ export interface GitHubCheckResult {
   message: string;
 }
 
+export const DEFAULT_GITHUB_REPO = 'Leegin01/QuanLyTapHoa';
+
 const VALID_SEGMENT = /^[A-Za-z0-9._-]+$/;
 const VALID_BRANCH = /^[A-Za-z0-9._/-]+$/;
 
@@ -60,9 +62,9 @@ export function parseGitHubRepoInput(
   rawRepo: string,
   rawBranch = 'main'
 ): ParsedGitHubRepo {
-  const trimmed = String(rawRepo || '').trim();
+  const trimmed = String(rawRepo || '').trim() || DEFAULT_GITHUB_REPO;
   if (!trimmed) {
-    throw new Error('Vui lòng nhập tên kho GitHub (VD: ten-tai-khoan/quan-ly-tap-hoa).');
+    throw new Error('Vui lòng nhập tên kho GitHub (VD: Leegin01/QuanLyTapHoa).');
   }
 
   let slug = trimmed;

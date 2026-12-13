@@ -3,7 +3,7 @@ import { Download, Printer, RotateCcw, Send, X } from 'lucide-react';
 import { EInvoiceResult, Invoice, StoreSettings } from '../types/store';
 import { ReceiptPaperSize } from '../utils/escposPrinter';
 import { formatDateTime, formatVND, getPaymentMethodLabel } from '../utils/format';
-import { buildVietQrPayload } from '../utils/vietqr';
+import { buildQrForBankAccount, getPrimaryBankAccount, getQrProviderMeta } from '../utils/vietqr';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface PrintOutcome {
@@ -58,11 +58,13 @@ export function ReceiptModal({
       ? invoice.amountPaid - invoice.totalAmount
       : 0;
 
+  const activeAccount = getPrimaryBankAccount(settings);
+  const qrMeta = getQrProviderMeta(activeAccount?.qrType);
   const vietQrPayload =
-    invoice.paymentMethod === 'transfer' && settings.bankAccount
-      ? buildVietQrPayload({
-          bankName: settings.bankName,
-          accountNumber: settings.bankAccount,
+    invoice.paymentMethod === 'transfer' && activeAccount
+      ? buildQrForBankAccount({
+          account: activeAccount,
+          fallbackSettings: settings,
           amount: invoice.totalAmount,
           purpose: invoice.id,
         })
@@ -274,20 +276,22 @@ export function ReceiptModal({
               </>
             )}
 
-            {vietQrPayload && (
+            {vietQrPayload && activeAccount && (
               <div className="pt-3 border-t border-dashed border-slate-300 flex flex-col items-center text-center gap-1.5">
                 <QrCodeSvg
                   value={vietQrPayload}
                   size={136}
-                  label={`Mã VietQR thanh toán ${invoice.id}`}
+                  label={`Mã ${qrMeta.shortLabel} thanh toán ${invoice.id}`}
                 />
                 <p className="text-xs font-semibold text-slate-900">
-                  Quét mã VietQR · {formatVND(invoice.totalAmount)}
+                  Quét mã {qrMeta.shortLabel} · {formatVND(invoice.totalAmount)}
                 </p>
                 <p className="text-[11px] text-slate-600">
-                  {settings.bankName} ·{' '}
-                  <span className="font-mono-tabular">{settings.bankAccount}</span> ·{' '}
-                  {settings.bankOwner}
+                  {activeAccount.bankName || qrMeta.shortLabel} ·{' '}
+                  <span className="font-mono-tabular">
+                    {activeAccount.accountNumber || activeAccount.merchantId}
+                  </span>
+                  {activeAccount.accountOwner ? ` · ${activeAccount.accountOwner}` : ''}
                 </p>
                 <p className="text-[11px] text-slate-500 font-mono-tabular">
                   Nội dung CK: {invoice.id}

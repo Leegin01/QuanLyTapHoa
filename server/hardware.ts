@@ -312,16 +312,36 @@ export function hasSpeakerSecret(): boolean {
   return Boolean(cachedSpeakerToken || process.env.PAYMENT_SPEAKER_TOKEN?.trim());
 }
 
-function persistSpeakerSecret(token: string) {
-  cachedSpeakerToken = token;
+function readHardwareSecretsFile(): Record<string, unknown> {
+  if (!secretFilePath || !fs.existsSync(secretFilePath)) return {};
+  try {
+    const raw = fs.readFileSync(secretFilePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeHardwareSecretsFile(data: Record<string, unknown>) {
   if (!secretFilePath) return;
   const tmpPath = `${secretFilePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(
-    tmpPath,
-    JSON.stringify({ speakerToken: token }, null, 2),
-    { encoding: 'utf8', mode: 0o600 }
-  );
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
   fs.renameSync(tmpPath, secretFilePath);
+}
+
+function persistSpeakerSecret(token: string) {
+  cachedSpeakerToken = token;
+  const existing = readHardwareSecretsFile();
+  writeHardwareSecretsFile({
+    ...existing,
+    speakerToken: token,
+  });
 }
 
 export function saveSpeakerSecret(token: string): boolean {
@@ -335,10 +355,163 @@ export function saveSpeakerSecret(token: string): boolean {
 
 export function clearSpeakerSecret(): boolean {
   cachedSpeakerToken = process.env.PAYMENT_SPEAKER_TOKEN?.trim() || '';
-  if (secretFilePath && fs.existsSync(secretFilePath)) {
-    fs.unlinkSync(secretFilePath);
+  const existing = readHardwareSecretsFile();
+  if ('speakerToken' in existing) {
+    delete existing.speakerToken;
+    if (Object.keys(existing).length === 0 && secretFilePath && fs.existsSync(secretFilePath)) {
+      fs.unlinkSync(secretFilePath);
+    } else {
+      writeHardwareSecretsFile(existing);
+    }
   }
   return hasSpeakerSecret();
+}
+
+export async function fetchVietnameseTtsAudio(rawText: unknown): Promise<{
+  ok: boolean;
+  buffer?: Buffer;
+  contentType?: string;
+  message?: string;
+}> {
+  if (typeof rawText !== 'string') {
+    return { ok: false, message: 'Thiếu nội dung đọc tiếng Việt.' };
+  }
+  const cleanText = rawText
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+  if (!cleanText) {
+    return { ok: false, message: 'Nội dung đọc tiếng Việt không hợp lệ.' };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(cleanText)}`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Accept: 'audio/mpeg, audio/*;q=0.8',
+      },
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    if (response.status >= 300 && response.status < 400) {
+      return { ok: false, message: 'Dịch vụ giọng đọc trả về chuyển hướng không hợp lệ.' };
+    }
+    if (!response.ok) {
+      return { ok: false, message: `Dịch vụ giọng đọc phản hồi HTTP ${response.status}.` };
+    }
+    const contentType = response.headers.get('content-type') || 'audio/mpeg';
+    const arr = await response.arrayBuffer();
+    if (arr.byteLength < 128) {
+      return { ok: false, message: 'Dữ liệu âm thanh giọng đọc rỗng.' };
+    }
+    return {
+      ok: true,
+      buffer: Buffer.from(arr),
+      contentType: contentType.startsWith('audio/') ? contentType : 'audio/mpeg',
+    };
+  } catch {
+    return { ok: false, message: 'Không thể kết nối máy chủ giọng đọc tiếng Việt (đang dùng chế độ ngoại tuyến).' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function lookupBarcodeOnline(rawCode: unknown): Promise<{
+  ok: true;
+  found: boolean;
+  code: string;
+  name?: string;
+  brand?: string;
+  quantity?: string;
+  categoriesTags?: string[];
+  source?: string;
+}> {
+  if (typeof rawCode !== 'string' || !/^[A-Za-z0-9\-_.]{4,32}$/.test(rawCode.trim())) {
+    throw new Error('Mã vạch tra cứu không hợp lệ.');
+  }
+  const code = rawCode.trim();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+
+  try {
+    const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_vi,generic_name_vi,brands,quantity,categories,categories_tags`;
+    const response = await Promise.race([
+      fetch(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'QuanLyTapHoa-POS/1.1',
+          Accept: 'application/json',
+        },
+        redirect: 'manual',
+        signal: controller.signal,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => {
+          controller.abort();
+          reject(new Error('timeout'));
+        }, 2500)
+      ),
+    ]);
+    if (!response.ok || (response.status >= 300 && response.status < 400)) {
+      return { ok: true, found: false, code };
+    }
+    const data = (await response.json()) as {
+      status?: number;
+      product?: {
+        product_name_vi?: string;
+        generic_name_vi?: string;
+        product_name?: string;
+        brands?: string;
+        quantity?: string;
+        categories?: string;
+        categories_tags?: string[];
+      };
+    };
+    if (data.status !== 1 || !data.product) {
+      return { ok: true, found: false, code };
+    }
+    const prod = data.product;
+    const rawName = (
+      prod.product_name_vi ||
+      prod.generic_name_vi ||
+      prod.product_name ||
+      ''
+    ).trim();
+    const brand = (prod.brands || '').trim();
+    const quantity = (prod.quantity || '').trim();
+    const categoriesTags = [
+      ...(Array.isArray(prod.categories_tags) ? prod.categories_tags : []),
+      ...(typeof prod.categories === 'string' ? [prod.categories] : []),
+    ];
+    const displayName = [rawName, quantity && !rawName.toLowerCase().includes(quantity.toLowerCase()) ? quantity : '']
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
+    if (!displayName) {
+      return { ok: true, found: false, code };
+    }
+
+    return {
+      ok: true,
+      found: true,
+      code,
+      name: displayName,
+      brand: brand || undefined,
+      quantity: quantity || undefined,
+      categoriesTags,
+      source: 'openfoodfacts',
+    };
+  } catch {
+    return { ok: true, found: false, code };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function validateSpeakerWebhookUrl(rawUrl: unknown): URL {

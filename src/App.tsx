@@ -11,6 +11,7 @@ import {
   Package,
   Printer,
   ReceiptText,
+  RefreshCw,
   ShieldCheck,
   ShoppingCart,
   Store,
@@ -18,6 +19,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { getStoreBankAccounts } from './utils/vietqr';
 import { CameraScannerModal } from './components/CameraScannerModal';
 import { CashbookView } from './components/CashbookView';
 import { CreditLedgerView } from './components/CreditLedgerView';
@@ -80,6 +82,7 @@ export function App() {
     amount: number;
     reference: string;
     notice?: string;
+    accountId?: string;
   } | null>(null);
   const [hardwareModalOpen, setHardwareModalOpen] = useState(false);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
@@ -212,6 +215,7 @@ export function App() {
 
   const devices = useHardwareDevices({
     onGlobalBarcodeScan: handleGlobalBarcodeScan,
+    storeName: store.settings.storeName,
   });
   const pwa = usePWAInstall();
   const isOnline = useOnlineStatus();
@@ -254,7 +258,7 @@ export function App() {
     setTransferQrSlip(null);
   };
 
-  const handleReceiptCreated = (invoice: Invoice) => {
+  const handleReceiptCreated = (invoice: Invoice, opts?: { skipSpeaker?: boolean }) => {
     setTransferQrSlip(null);
     setSelectedReceiptId(invoice.id);
     if (store.eInvoiceConfig.autoIssueOnCheckout || invoice.buyerTaxCode) {
@@ -269,7 +273,7 @@ export function App() {
         }
       });
     }
-    if (invoice.paymentMethod !== 'credit') {
+    if (invoice.paymentMethod !== 'credit' && !opts?.skipSpeaker) {
       void devices.announcePaymentReceived({
         amount: invoice.totalAmount,
         storeName: store.settings.storeName,
@@ -315,13 +319,18 @@ export function App() {
     }, 200);
   };
 
-  const handlePrintTransferQr = async (params: { amount: number; reference: string }) => {
-    if (params.amount <= 0 || !store.settings.bankAccount) return;
+  const handlePrintTransferQr = async (params: {
+    amount: number;
+    reference: string;
+    accountId?: string;
+  }) => {
+    if (params.amount <= 0 || getStoreBankAccounts(store.settings).length === 0) return;
     try {
       const outcome = await devices.printTransferQrDirect({
         settings: store.settings,
         amount: params.amount,
         reference: params.reference,
+        accountId: params.accountId,
       });
       if (outcome.mode === 'escpos') {
         showNotice('Đã in phiếu mã QR chuyển khoản ra máy in nhiệt.', 2500);
@@ -439,14 +448,32 @@ export function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
-          <p className="font-medium text-slate-700 truncate">{store.settings.storeName}</p>
-          <p className="truncate">
-            HĐĐT: {store.eInvoiceConfig.provider.toUpperCase()} · MST{' '}
-            <span className="font-mono-tabular">
-              {store.eInvoiceConfig.sellerTaxCode || 'Chưa nhập'}
-            </span>
-          </p>
+        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-2">
+          <div className="space-y-1">
+            <p className="font-medium text-slate-700 truncate">{store.settings.storeName}</p>
+            <p className="truncate">
+              HĐĐT: {store.eInvoiceConfig.provider.toUpperCase()} · MST{' '}
+              <span className="font-mono-tabular">
+                {store.eInvoiceConfig.sellerTaxCode || 'Chưa nhập'}
+              </span>
+            </p>
+            <p className="text-[11px] text-emerald-700 truncate">
+              Lưu cục bộ trên máy Windows
+            </p>
+          </div>
+          {store.hasPermission('reports') && (
+            <button
+              type="button"
+              onClick={() => {
+                setWindowsModalTab('github');
+                setWindowsModalOpen(true);
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100 transition-colors"
+            >
+              <RefreshCw className="w-3 h-3 text-teal-700" />
+              Cập nhật hệ thống
+            </button>
+          )}
         </div>
       </aside>
 
@@ -674,6 +701,8 @@ export function App() {
                     }
                   });
               }}
+              recentBankPayments={devices.recentBankPayments}
+              onSimulateBankPayment={devices.simulateBankPayment}
               modalOpen={Boolean(
                 selectedReceipt ||
                   transferQrSlip ||
@@ -683,6 +712,9 @@ export function App() {
                   operatorModalOpen ||
                   windowsModalOpen
               )}
+              hideCameraScanner={devices.shouldHideCameraScanner}
+              hidAutoBurstFlush={devices.hardware.hidAutoBurstFlush}
+              onNotifyPhysicalScanner={(code) => devices.notifyHidScannerActivity(code)}
             />
           )}
 
@@ -698,22 +730,38 @@ export function App() {
               onRestockProduct={store.restockProduct}
               onAdjustStock={store.adjustProductStock}
               onDeleteProduct={store.deleteProduct}
-              onPrintTags={(tagItems, codeType) =>
+              onPrintTags={(tagItems, codeType, options) =>
                 devices.printPriceTagsDirect({
                   products: tagItems,
                   settings: store.settings,
                   codeType,
+                  tagKind: options?.tagKind,
+                  labelSize: options?.labelSize,
+                  customWidthMm: options?.customWidthMm,
+                  customHeightMm: options?.customHeightMm,
                 })
               }
-              onSaveTagsPdf={(tagItems, codeType) =>
+              onSaveTagsPdf={(tagItems, codeType, options) =>
                 devices.savePriceTagsAsPdf({
                   products: tagItems,
                   settings: store.settings,
                   codeType,
+                  tagKind: options?.tagKind,
+                  labelSize: options?.labelSize,
+                  customWidthMm: options?.customWidthMm,
+                  customHeightMm: options?.customHeightMm,
                 })
               }
+              labelKind={devices.hardware.labelKind}
+              labelSize={devices.hardware.labelSize}
+              labelCustomWidthMm={devices.hardware.labelCustomWidthMm}
+              labelCustomHeightMm={devices.hardware.labelCustomHeightMm}
+              onUpdateLabelConfig={(patch) => devices.updateHardware(patch)}
               scannedBarcode={inventoryScanEvent}
               onOpenCameraScanner={() => setCameraModalOpen(true)}
+              hideCameraScanner={devices.shouldHideCameraScanner}
+              hidAutoBurstFlush={devices.hardware.hidAutoBurstFlush}
+              onNotifyPhysicalScanner={(code) => devices.notifyHidScannerActivity(code)}
             />
           )}
 
@@ -749,7 +797,10 @@ export function App() {
               onAddManualDebtCharge={store.addManualDebtCharge}
               onRecordDebtPayment={store.recordDebtPayment}
               onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
-              onPaymentCollected={({ amount, paymentMethod, customerName }) => {
+              recentBankPayments={devices.recentBankPayments}
+              onSimulateBankPayment={devices.simulateBankPayment}
+              onPaymentCollected={({ amount, paymentMethod, customerName, skipSpeaker }) => {
+                if (skipSpeaker) return;
                 void devices.announcePaymentReceived({
                   amount,
                   storeName: store.settings.storeName,
@@ -823,6 +874,10 @@ export function App() {
               pwaInstalled={pwa.isInstalled}
               pwaIsIOS={pwa.isIOS}
               onTriggerNativeInstall={pwa.install}
+              localStorageMeta={store.localStorageMeta}
+              onLinkWindowsFolder={store.linkWindowsBackupFolder}
+              onUnlinkWindowsFolder={store.unlinkWindowsBackupFolder}
+              onOpenWindowsDataFolder={store.openWindowsDataFolder}
             />
           )}
 
@@ -830,7 +885,9 @@ export function App() {
             <GuideView
               onNavigate={handleSelectView}
               onOpenHardwareModal={() => setHardwareModalOpen(true)}
-              onOpenCameraScanner={() => setCameraModalOpen(true)}
+              onOpenCameraScanner={
+                devices.shouldHideCameraScanner ? undefined : () => setCameraModalOpen(true)
+              }
               onOpenResetModal={
                 store.hasPermission('reports') ? () => setResetModalOpen(true) : undefined
               }
@@ -858,12 +915,17 @@ export function App() {
         slip={transferQrSlip}
         settings={store.settings}
         paperSize={devices.hardware.paperSize}
+        recentBankPayments={devices.recentBankPayments}
+        onSelectAccount={(accountId) =>
+          setTransferQrSlip((prev) => (prev ? { ...prev, accountId } : prev))
+        }
         onClose={() => setTransferQrSlip(null)}
         onPrintAgain={() => {
           if (transferQrSlip) {
             void handlePrintTransferQr({
               amount: transferQrSlip.amount,
               reference: transferQrSlip.reference,
+              accountId: transferQrSlip.accountId,
             });
           }
         }}
@@ -872,6 +934,7 @@ export function App() {
             settings: store.settings,
             amount: s.amount,
             reference: s.reference,
+            accountId: s.accountId,
           });
           setTransferQrSlip((prev) =>
             prev ? { ...prev, notice: `Đã tải xuống tệp PDF: ${filename}` } : prev
@@ -888,6 +951,9 @@ export function App() {
         labelPrinterLabel={devices.labelPrinterLabel}
         labelPrinterConnected={devices.labelPrinterConnected}
         serialScannerConnected={devices.serialScannerConnected}
+        physicalScannerDetected={devices.physicalScannerDetected}
+        physicalScannerSource={devices.physicalScannerSource}
+        shouldHideCameraScanner={devices.shouldHideCameraScanner}
         lastScannedCode={devices.lastScannedCode}
         statusMsg={devices.hardwareStatusMsg}
         detected={devices.detected}
@@ -896,6 +962,8 @@ export function App() {
         lanScanning={devices.lanScanning}
         speakerHasToken={devices.speakerHasToken}
         lastSpeakerNotice={devices.lastSpeakerNotice}
+        recentBankPayments={devices.recentBankPayments}
+        bankWebhookHasSecret={devices.bankWebhookHasSecret}
         settings={store.settings}
         onUpdateHardware={devices.updateHardware}
         onScanDevices={() => void devices.refreshDetectedDevices({ autoReconnect: true, announce: true })}
@@ -912,6 +980,8 @@ export function App() {
         onPrintTest={() => void devices.printTestPage(store.settings)}
         onPrintLabelTest={() => void devices.printLabelTestPage(store.settings)}
         onSaveTestPdf={() => void devices.saveTestPdfDirect(store.settings)}
+        onConnectHidScanner={() => void devices.connectHidScanner()}
+        onResetHidScanner={devices.resetHidScannerDetection}
         onConnectSerialScanner={() => void devices.connectSerialScanner()}
         onDisconnectSerialScanner={() => void devices.disconnectSerialScanner()}
         onOpenCameraScanner={() => {
@@ -921,6 +991,9 @@ export function App() {
         onSaveSpeakerToken={(token) => devices.saveSpeakerToken(token)}
         onClearSpeakerToken={() => void devices.clearSpeakerToken()}
         onTestSpeaker={() => void devices.testSpeaker(store.settings)}
+        onSaveBankWebhookSecret={(secret) => devices.saveBankWebhookSecret(secret)}
+        onClearBankWebhookSecret={() => void devices.clearBankWebhookSecret()}
+        onSimulateBankPayment={devices.simulateBankPayment}
       />
 
       <OperatorSwitchModal

@@ -1,32 +1,50 @@
-import { Download, Printer, X } from 'lucide-react';
-import { StoreSettings } from '../types/store';
+import { CheckCircle2, Download, Printer, X } from 'lucide-react';
+import { BankPaymentEvent, StoreSettings } from '../types/store';
+import { findMatchingBankPayment } from '../utils/bankPaymentMatch';
 import { ReceiptPaperSize } from '../utils/escposPrinter';
 import { formatDateTime, formatVND } from '../utils/format';
-import { buildVietQrPayload } from '../utils/vietqr';
+import {
+  buildQrForBankAccount,
+  getPrimaryBankAccount,
+  getQrProviderMeta,
+  getStoreBankAccounts,
+} from '../utils/vietqr';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface TransferQrModalProps {
-  slip: { amount: number; reference: string; notice?: string } | null;
+  slip: { amount: number; reference: string; notice?: string; accountId?: string } | null;
   settings: StoreSettings;
   paperSize: ReceiptPaperSize;
+  recentBankPayments?: BankPaymentEvent[];
+  onSelectAccount?: (accountId: string) => void;
   onClose: () => void;
   onPrintAgain: () => void;
-  onSavePdf: (slip: { amount: number; reference: string }) => void;
+  onSavePdf: (slip: { amount: number; reference: string; accountId?: string }) => void;
 }
 
 export function TransferQrModal({
   slip,
   settings,
   paperSize,
+  recentBankPayments = [],
+  onSelectAccount,
   onClose,
   onPrintAgain,
   onSavePdf,
 }: TransferQrModalProps) {
   if (!slip) return null;
 
-  const qrPayload = buildVietQrPayload({
-    bankName: settings.bankName,
-    accountNumber: settings.bankAccount,
+  const accounts = getStoreBankAccounts(settings);
+  const activeAccount = getPrimaryBankAccount(settings, slip.accountId);
+  const qrMeta = getQrProviderMeta(activeAccount?.qrType);
+  const matchedPayment = findMatchingBankPayment(recentBankPayments, {
+    amount: slip.amount,
+    reference: slip.reference,
+  });
+
+  const qrPayload = buildQrForBankAccount({
+    account: activeAccount,
+    fallbackSettings: settings,
     amount: slip.amount,
     purpose: slip.reference,
   });
@@ -40,7 +58,9 @@ export function TransferQrModal({
     >
       <div className="w-full max-w-sm bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50">
-          <h3 className="text-sm font-semibold text-slate-900">Phiếu QR chuyển khoản</h3>
+          <h3 className="text-sm font-semibold text-slate-900">
+            Phiếu QR chuyển khoản ({qrMeta.shortLabel})
+          </h3>
           <button
             type="button"
             onClick={onClose}
@@ -51,6 +71,29 @@ export function TransferQrModal({
           </button>
         </div>
 
+        {accounts.length > 1 && onSelectAccount && (
+          <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-1.5">
+            {accounts.map((acc) => {
+              const meta = getQrProviderMeta(acc.qrType);
+              const isSelected = activeAccount?.id === acc.id;
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => onSelectAccount(acc.id)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
+                    isSelected
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {meta.shortLabel} · {acc.bankName || acc.accountNumber}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div
           id="printable-receipt"
           data-paper={paperSize}
@@ -58,29 +101,48 @@ export function TransferQrModal({
         >
           <div className="border-b border-dashed border-slate-300 pb-3">
             <p className="font-display text-base font-bold text-slate-900">{settings.storeName}</p>
-            <p className="text-xs text-slate-500 mt-0.5">PHIẾU QUÉT MÃ VIETQR</p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              PHIẾU QUÉT MÃ {qrMeta.shortLabel.toUpperCase()}
+            </p>
           </div>
 
           <div className="flex justify-center py-1">
-            <QrCodeSvg value={qrPayload} size={168} label="Mã VietQR thanh toán" />
+            <QrCodeSvg value={qrPayload} size={168} label={`Mã ${qrMeta.shortLabel} thanh toán`} />
           </div>
 
           <div className="space-y-1 text-xs">
-            <p className="text-slate-500">Số tiền cần chuyển</p>
+            <p className="text-slate-500">Số tiền cần chuyển ({qrMeta.currencyLabel})</p>
             <p className="font-mono-tabular text-xl font-bold text-slate-900">
               {formatVND(slip.amount)}
             </p>
-            <p className="text-slate-700 font-medium pt-1">
-              {settings.bankName} ·{' '}
-              <span className="font-mono-tabular">{settings.bankAccount}</span>
-            </p>
-            <p className="text-slate-600">{settings.bankOwner}</p>
+            {activeAccount && (
+              <>
+                <p className="text-slate-700 font-medium pt-1">
+                  {activeAccount.bankName || qrMeta.shortLabel} ·{' '}
+                  <span className="font-mono-tabular">
+                    {activeAccount.accountNumber || activeAccount.merchantId}
+                  </span>
+                </p>
+                {activeAccount.accountOwner && (
+                  <p className="text-slate-600">{activeAccount.accountOwner}</p>
+                )}
+              </>
+            )}
             <p className="text-slate-500 font-mono-tabular">Nội dung: {slip.reference}</p>
             <p className="text-[11px] text-slate-400 font-mono-tabular pt-1">
               {formatDateTime(new Date().toISOString())}
             </p>
           </div>
         </div>
+
+        {matchedPayment && (
+          <div className="mx-5 mb-3 flex items-center gap-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-300 rounded px-3 py-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              Đã nhận {formatVND(matchedPayment.amount)} qua {matchedPayment.bankName}
+            </span>
+          </div>
+        )}
 
         {slip.notice && (
           <p className="mx-5 mb-3 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded px-3 py-1.5">

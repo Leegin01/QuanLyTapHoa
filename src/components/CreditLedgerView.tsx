@@ -1,6 +1,7 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import {
   Banknote,
+  CheckCircle2,
   Download,
   Pencil,
   Plus,
@@ -10,7 +11,8 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { Customer, DebtTransaction, StoreSettings } from '../types/store';
+import { BankPaymentEvent, Customer, DebtTransaction, StoreSettings } from '../types/store';
+import { findMatchingBankPayment } from '../utils/bankPaymentMatch';
 import {
   downloadCsv,
   formatCsvCodeCell,
@@ -18,7 +20,12 @@ import {
   formatDateTime,
   formatVND,
 } from '../utils/format';
-import { buildVietQrPayload } from '../utils/vietqr';
+import {
+  buildQrForBankAccount,
+  getPrimaryBankAccount,
+  getQrProviderMeta,
+  getStoreBankAccounts,
+} from '../utils/vietqr';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface CreditLedgerViewProps {
@@ -43,12 +50,19 @@ interface CreditLedgerViewProps {
     note: string,
     paymentMethod?: 'cash' | 'transfer'
   ) => void;
-  onPrintTransferQr: (params: { amount: number; reference: string }) => void;
+  onPrintTransferQr: (params: { amount: number; reference: string; accountId?: string }) => void;
   onPaymentCollected?: (params: {
     amount: number;
     paymentMethod: 'cash' | 'transfer';
     customerName: string;
+    skipSpeaker?: boolean;
   }) => void;
+  recentBankPayments?: BankPaymentEvent[];
+  onSimulateBankPayment?: (opts: {
+    amount: number;
+    reference?: string;
+    bankName?: string;
+  }) => Promise<BankPaymentEvent | null>;
 }
 
 export function CreditLedgerView({
@@ -62,6 +76,8 @@ export function CreditLedgerView({
   onRecordDebtPayment,
   onPrintTransferQr,
   onPaymentCollected,
+  recentBankPayments = [],
+  onSimulateBankPayment,
 }: CreditLedgerViewProps) {
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'owing' | 'settled'>('all');
@@ -79,6 +95,21 @@ export function CreditLedgerView({
   const [payMethod, setPayMethod] = useState<'cash' | 'transfer'>('cash');
   const [payNote, setPayNote] = useState('');
   const [payError, setPayError] = useState('');
+  const [selectedBankId, setSelectedBankId] = useState('');
+  const [payQrSessionStartIso, setPayQrSessionStartIso] = useState<string>(() =>
+    new Date().toISOString()
+  );
+  const [simulatingDebtQr, setSimulatingDebtQr] = useState(false);
+
+  const storeBankAccounts = useMemo(() => getStoreBankAccounts(settings), [settings]);
+  const activePayAccount = useMemo(
+    () => getPrimaryBankAccount(settings, selectedBankId || undefined),
+    [settings, selectedBankId]
+  );
+  const activeQrMeta = useMemo(
+    () => getQrProviderMeta(activePayAccount?.qrType),
+    [activePayAccount?.qrType]
+  );
 
   const [chargingCustomer, setChargingCustomer] = useState<Customer | null>(null);
   const [chargeAmount, setChargeAmount] = useState('');
@@ -160,11 +191,13 @@ export function CreditLedgerView({
       return;
     }
     const collectedAmount = Math.round(amount);
+    const alreadyAnnounced = Boolean(matchedPayBankPayment);
     onRecordDebtPayment(payingCustomer.id, collectedAmount, payNote, payMethod);
     onPaymentCollected?.({
       amount: collectedAmount,
       paymentMethod: payMethod,
       customerName: payingCustomer.name,
+      skipSpeaker: alreadyAnnounced,
     });
     setPayError('');
     setPayingCustomer(null);
@@ -223,6 +256,21 @@ export function CreditLedgerView({
   };
 
   const parsedPayAmount = Number(payAmount) || 0;
+  const matchedPayBankPayment = useMemo(() => {
+    if (
+      !payingCustomer ||
+      payMethod !== 'transfer' ||
+      parsedPayAmount <= 0 ||
+      recentBankPayments.length === 0
+    ) {
+      return null;
+    }
+    return findMatchingBankPayment(recentBankPayments, {
+      amount: parsedPayAmount,
+      reference: `TRA-NO-${payingCustomer.id.toUpperCase()}`,
+      sinceIso: payQrSessionStartIso,
+    });
+  }, [payingCustomer, payMethod, parsedPayAmount, recentBankPayments, payQrSessionStartIso]);
 
   return (
     <div className="space-y-5">
@@ -665,7 +713,10 @@ export function CreditLedgerView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPayMethod('transfer')}
+                  onClick={() => {
+                    setPayMethod('transfer');
+                    setPayQrSessionStartIso(new Date().toISOString());
+                  }}
                   className={`py-1.5 text-xs font-medium rounded transition-colors ${
                     payMethod === 'transfer'
                       ? 'bg-white text-slate-900 shadow-xs'
@@ -706,43 +757,80 @@ export function CreditLedgerView({
                 />
               </div>
 
-              {payMethod === 'transfer' && !settings.bankAccount && (
+              {payMethod === 'transfer' && !activePayAccount && (
                 <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
-                  Chưa cấu hình tài khoản ngân hàng trong mục Báo cáo &amp; Cài đặt nên chưa thể
-                  tạo mã VietQR thu nợ.
+                  Chưa cấu hình tài khoản ngân hàng / ví QR trong mục Báo cáo &amp; Cài đặt nên chưa
+                  thể tạo mã QR thu nợ.
                 </p>
               )}
 
-              {payMethod === 'transfer' && settings.bankAccount && parsedPayAmount > 0 && (
+              {payMethod === 'transfer' && activePayAccount && parsedPayAmount > 0 && (
                 <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2">
+                  {storeBankAccounts.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {storeBankAccounts.map((acc) => {
+                        const meta = getQrProviderMeta(acc.qrType);
+                        const isActive = activePayAccount.id === acc.id;
+                        return (
+                          <button
+                            key={acc.id}
+                            type="button"
+                            onClick={() => setSelectedBankId(acc.id)}
+                            className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
+                              isActive
+                                ? 'bg-teal-700 text-white border-teal-700'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {meta.shortLabel} · {acc.bankName || acc.accountNumber || acc.merchantId}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-3">
                     <QrCodeSvg
-                      value={buildVietQrPayload({
-                        bankName: settings.bankName,
-                        accountNumber: settings.bankAccount,
+                      value={buildQrForBankAccount({
+                        account: activePayAccount,
+                        fallbackSettings: settings,
                         amount: parsedPayAmount,
                         purpose: `TRA NO ${payingCustomer.name}`,
                       })}
                       size={88}
-                      label="Mã VietQR thu nợ"
+                      label={`Mã ${activeQrMeta.shortLabel} thu nợ`}
                     />
                     <div className="text-xs space-y-0.5 min-w-0 flex-1">
-                      <p className="font-semibold text-slate-800">Mã VietQR thu nợ</p>
+                      <p className="font-semibold text-slate-800">
+                        Mã {activeQrMeta.shortLabel} thu nợ
+                      </p>
                       <p className="text-slate-600">
-                        {settings.bankName} ·{' '}
-                        <span className="font-mono-tabular">{settings.bankAccount}</span>
+                        {activePayAccount.bankName || activeQrMeta.shortLabel} ·{' '}
+                        <span className="font-mono-tabular">
+                          {activePayAccount.accountNumber || activePayAccount.merchantId}
+                        </span>
                       </p>
                       <p className="font-mono-tabular font-semibold text-teal-700">
                         {formatVND(parsedPayAmount)}
                       </p>
                     </div>
                   </div>
+                  {matchedPayBankPayment && (
+                    <div className="bg-emerald-50 border border-emerald-300 rounded px-2.5 py-2 flex items-center gap-2 text-xs text-emerald-900">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span>
+                        Đã nhận {formatVND(matchedPayBankPayment.amount)} qua{' '}
+                        {matchedPayBankPayment.bankName}
+                      </span>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
                       onPrintTransferQr({
                         amount: parsedPayAmount,
                         reference: `TRA-NO-${payingCustomer.id.toUpperCase()}`,
+                        accountId: activePayAccount.id,
                       })
                     }
                     className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50"
@@ -750,6 +838,24 @@ export function CreditLedgerView({
                     <Printer className="w-3.5 h-3.5" />
                     In phiếu QR thu nợ ({formatVND(parsedPayAmount)})
                   </button>
+                  {onSimulateBankPayment && !matchedPayBankPayment && (
+                    <button
+                      type="button"
+                      disabled={simulatingDebtQr}
+                      onClick={() => {
+                        setSimulatingDebtQr(true);
+                        void onSimulateBankPayment({
+                          amount: parsedPayAmount,
+                          reference: `TRA-NO-${payingCustomer.id.toUpperCase()}`,
+                          bankName: activePayAccount.bankName || activeQrMeta.shortLabel,
+                        }).finally(() => setSimulatingDebtQr(false));
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {simulatingDebtQr ? 'Đang báo nhận tiền...' : 'Giả lập nhận tiền QR thu nợ'}
+                    </button>
+                  )}
                 </div>
               )}
 

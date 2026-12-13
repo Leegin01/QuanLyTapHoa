@@ -19,16 +19,30 @@ import {
   testProviderConnection,
 } from './server/einvoice.ts';
 import {
+  DEFAULT_GITHUB_REPO,
   applyGitHubUpdate,
   checkGitHubUpdate,
   pushSourceToGitHub,
 } from './server/githubUpdate.ts';
 import {
+  clearBankWebhookSecret,
+  getRecentBankPayments,
+  hasBankWebhookSecret,
+  initBankWebhookStore,
+  parseBankWebhookPayload,
+  publishBankPaymentEvents,
+  registerPaymentSseClient,
+  saveBankWebhookSecret,
+  verifyWebhookAuth,
+} from './server/bankPayment.ts';
+import {
   clearSpeakerSecret,
   dispatchSpeakerWebhook,
+  fetchVietnameseTtsAudio,
   getNetworkSummary,
   hasSpeakerSecret,
   initHardwareSecretStore,
+  lookupBarcodeOnline,
   saveSpeakerSecret,
   scanLanPrinters,
   sendRawToLanPrinter,
@@ -160,6 +174,7 @@ export async function startServer(options: StartServerOptions = {}) {
   const dataDir = process.env.APP_DATA_DIR || projectRoot;
   initEInvoiceEnvStore(dataDir);
   initHardwareSecretStore(dataDir);
+  initBankWebhookStore(dataDir);
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -332,7 +347,7 @@ export async function startServer(options: StartServerOptions = {}) {
       const repo =
         typeof body.repo === 'string' && body.repo.trim()
           ? body.repo.trim()
-          : process.env.GITHUB_REPO?.trim() || '';
+          : process.env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO;
       const branch =
         typeof body.branch === 'string' && body.branch.trim()
           ? body.branch.trim()
@@ -354,7 +369,7 @@ export async function startServer(options: StartServerOptions = {}) {
       const repo =
         typeof body.repo === 'string' && body.repo.trim()
           ? body.repo.trim()
-          : process.env.GITHUB_REPO?.trim() || '';
+          : process.env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO;
       const branch =
         typeof body.branch === 'string' && body.branch.trim()
           ? body.branch.trim()
@@ -373,7 +388,8 @@ export async function startServer(options: StartServerOptions = {}) {
   app.get('/api/system/github-status', (_req, res) => {
     res.json({
       hasToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
-      configuredRepo: process.env.GITHUB_REPO?.trim() || '',
+      configuredRepo: process.env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO,
+      defaultRepo: DEFAULT_GITHUB_REPO,
     });
   });
 
@@ -383,7 +399,7 @@ export async function startServer(options: StartServerOptions = {}) {
       const repo =
         typeof body.repo === 'string' && body.repo.trim()
           ? body.repo.trim()
-          : process.env.GITHUB_REPO?.trim() || '';
+          : process.env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO;
       const branch =
         typeof body.branch === 'string' && body.branch.trim()
           ? body.branch.trim()
@@ -524,6 +540,144 @@ export async function startServer(options: StartServerOptions = {}) {
         message: err instanceof Error ? err.message : 'Không thể phát thông báo qua loa Wi-Fi / LAN.',
       });
     }
+  });
+
+  app.get('/api/hardware/tts', async (req, res) => {
+    const text = typeof req.query.text === 'string' ? req.query.text : '';
+    const result = await fetchVietnameseTtsAudio(text);
+    if (!result.ok || !result.buffer) {
+      res.status(503).json({
+        ok: false,
+        message: result.message || 'Không thể tải giọng đọc tiếng Việt.',
+      });
+      return;
+    }
+    res.setHeader('Content-Type', result.contentType || 'audio/mpeg');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Content-Length', String(result.buffer.length));
+    res.send(result.buffer);
+  });
+
+  app.get('/api/products/barcode-lookup/:code', async (req, res) => {
+    try {
+      const result = await lookupBarcodeOnline(req.params.code);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        found: false,
+        message: err instanceof Error ? err.message : 'Mã vạch tra cứu không hợp lệ.',
+      });
+    }
+  });
+
+  app.get('/api/payments/events', (req, res) => {
+    registerPaymentSseClient(req, res);
+  });
+
+  app.get('/api/payments/recent', (_req, res) => {
+    res.json({
+      ok: true,
+      events: getRecentBankPayments(),
+    });
+  });
+
+  app.get('/api/payments/webhook-config', (_req, res) => {
+    res.json({
+      ok: true,
+      hasSecret: hasBankWebhookSecret(),
+    });
+  });
+
+  app.post('/api/payments/webhook-config', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (typeof body.secret !== 'string' || !body.secret.trim()) {
+        res.status(400).json({ ok: false, message: 'Vui lòng nhập mã bí mật Webhook ngân hàng.' });
+        return;
+      }
+      saveBankWebhookSecret(body.secret);
+      res.json({
+        ok: true,
+        hasSecret: hasBankWebhookSecret(),
+        message: 'Đã lưu mã bí mật Webhook ngân hàng trên máy chủ.',
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Không thể lưu mã bí mật Webhook.',
+      });
+    }
+  });
+
+  app.delete('/api/payments/webhook-config', (_req, res) => {
+    const hasSecret = clearBankWebhookSecret();
+    res.json({
+      ok: true,
+      hasSecret,
+      message: 'Đã xoá mã bí mật Webhook ngân hàng trên máy chủ.',
+    });
+  });
+
+  app.post('/api/payments/bank-webhook', (req, res) => {
+    if (!verifyWebhookAuth(req, req.body)) {
+      res.status(401).json({
+        ok: false,
+        message: 'Sai mã bí mật xác thực Webhook ngân hàng.',
+      });
+      return;
+    }
+    const parsed = parseBankWebhookPayload(req.body);
+    if (parsed.length === 0) {
+      res.json({
+        ok: true,
+        received: 0,
+        events: [],
+        message: 'Không có giao dịch nhận tiền hợp lệ trong payload (hoặc là giao dịch tiền ra).',
+      });
+      return;
+    }
+    const accepted = publishBankPaymentEvents(parsed);
+    res.json({
+      ok: true,
+      received: accepted.length,
+      events: accepted,
+    });
+  });
+
+  app.post('/api/payments/simulate', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const amount = Math.round(Number(body.amount) || 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ ok: false, message: 'Số tiền mô phỏng phải lớn hơn 0 đ.' });
+      return;
+    }
+    const reference =
+      typeof body.reference === 'string' && body.reference.trim()
+        ? body.reference.trim().toUpperCase()
+        : `TT-${Math.floor(1000 + Math.random() * 9000)}`;
+    const bankName =
+      typeof body.bankName === 'string' && body.bankName.trim()
+        ? body.bankName.trim()
+        : 'VietQR / MBBank';
+    const content =
+      typeof body.content === 'string' && body.content.trim()
+        ? body.content.trim()
+        : `THANH TOAN ${reference}`;
+    const events = parseBankWebhookPayload({
+      amount,
+      reference,
+      bankName,
+      content,
+      provider: 'simulate',
+      simulated: true,
+    });
+    const accepted = publishBankPaymentEvents(events);
+    res.json({
+      ok: true,
+      received: accepted.length,
+      events: accepted,
+    });
   });
 
   app.get('/api/system/source-zip', (_req, res) => {

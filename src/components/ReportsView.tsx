@@ -1,16 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Laptop, Printer, RefreshCw, RotateCcw, Upload } from 'lucide-react';
+import {
+  Download,
+  FolderOpen,
+  HardDrive,
+  Laptop,
+  Pencil,
+  Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Star,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { QrCodeSvg } from './QrCodeSvg';
 import { PWAInstallButton } from './WindowsUpdateModal';
 import {
   CashbookEntry,
   Customer,
   Invoice,
-  PRODUCT_CATEGORIES,
   Product,
+  QrPaymentProvider,
+  StoreBankAccount,
   StoreSettings,
+  mergeProductCategories,
 } from '../types/store';
-import { formatShortDate, formatVND, getExpiryStatus } from '../utils/format';
-import { VIETNAM_BANKS } from '../utils/vietqr';
+import { formatDateTime, formatShortDate, formatVND, getExpiryStatus } from '../utils/format';
+import {
+  QR_PAYMENT_PROVIDERS,
+  VIETNAM_BANKS,
+  buildPaymentQrPayload,
+  getPrimaryBankAccount,
+  getQrProviderMeta,
+  getStoreBankAccounts,
+} from '../utils/vietqr';
+import { LocalStorageMetadata } from '../utils/windowsLocalStorage';
 
 interface ReportsViewProps {
   products: Product[];
@@ -30,7 +56,22 @@ interface ReportsViewProps {
   pwaInstalled?: boolean;
   pwaIsIOS?: boolean;
   onTriggerNativeInstall?: () => Promise<boolean>;
+  localStorageMeta?: LocalStorageMetadata;
+  onLinkWindowsFolder?: () => Promise<{ ok: boolean; importedPayload?: string | null; message: string }>;
+  onUnlinkWindowsFolder?: () => Promise<void>;
+  onOpenWindowsDataFolder?: () => Promise<boolean>;
 }
+
+const BANK_GROUPS: Array<{
+  key: 'vietnam' | 'digital' | 'wallet' | 'international' | 'thailand';
+  label: string;
+}> = [
+  { key: 'vietnam', label: 'Ngân hàng thương mại Việt Nam' },
+  { key: 'digital', label: 'Ngân hàng số' },
+  { key: 'wallet', label: 'Ví điện tử / Mobile Money' },
+  { key: 'thailand', label: 'Ngân hàng Thái Lan (ThaiQR)' },
+  { key: 'international', label: 'Ngân hàng liên doanh & quốc tế tại VN' },
+];
 
 export function ReportsView({
   products,
@@ -50,26 +91,40 @@ export function ReportsView({
   pwaInstalled = false,
   pwaIsIOS = false,
   onTriggerNativeInstall,
+  localStorageMeta,
+  onLinkWindowsFolder,
+  onUnlinkWindowsFolder,
+  onOpenWindowsDataFolder,
 }: ReportsViewProps) {
   const [storeName, setStoreName] = useState(settings.storeName);
   const [phone, setPhone] = useState(settings.phone);
   const [address, setAddress] = useState(settings.address);
-  const [bankName, setBankName] = useState(settings.bankName);
-  const [bankAccount, setBankAccount] = useState(settings.bankAccount);
-  const [bankOwner, setBankOwner] = useState(settings.bankOwner);
   const [savedNotice, setSavedNotice] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [backupNotice, setBackupNotice] = useState('');
   const [backupError, setBackupError] = useState(false);
+  const [storageActionNotice, setStorageActionNotice] = useState('');
+  const [storageActionError, setStorageActionError] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Multi-bank / multi-QR editor state
+  const configuredAccounts = useMemo(() => getStoreBankAccounts(settings), [settings]);
+  const primaryAccount = useMemo(() => getPrimaryBankAccount(settings), [settings]);
+
+  const [showAccountForm, setShowAccountForm] = useState(false);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const [formQrType, setFormQrType] = useState<QrPaymentProvider>('vietqr');
+  const [formBankName, setFormBankName] = useState(VIETNAM_BANKS[0].name);
+  const [formAccountNumber, setFormAccountNumber] = useState('');
+  const [formAccountOwner, setFormAccountOwner] = useState('');
+  const [formMerchantId, setFormMerchantId] = useState('');
+  const [formTerminalId, setFormTerminalId] = useState('');
+  const [accountFormError, setAccountFormError] = useState('');
 
   useEffect(() => {
     setStoreName(settings.storeName);
     setPhone(settings.phone);
     setAddress(settings.address);
-    setBankName(settings.bankName);
-    setBankAccount(settings.bankAccount);
-    setBankOwner(settings.bankOwner);
   }, [settings]);
 
   const activeInvoices = useMemo(
@@ -146,7 +201,7 @@ export function ReportsView({
     }
 
     const totals = new Map<string, { revenue: number; profit: number }>();
-    for (const cat of PRODUCT_CATEGORIES) {
+    for (const cat of mergeProductCategories(products)) {
       totals.set(cat, { revenue: 0, profit: 0 });
     }
 
@@ -168,7 +223,7 @@ export function ReportsView({
       });
 
       inv.items.forEach((item, idx) => {
-        const cat = productCategoryMap.get(item.productId) ?? 'Thực phẩm khô';
+        const cat = productCategoryMap.get(item.productId) ?? 'Khác';
         const cur = totals.get(cat) ?? { revenue: 0, profit: 0 };
         const rev = Math.max(0, lineGrosses[idx] - lineDiscounts[idx]);
         const cost = item.costPrice * item.quantity;
@@ -226,6 +281,141 @@ export function ReportsView({
     [products]
   );
 
+  const formQrMeta = getQrProviderMeta(formQrType);
+
+  const previewQrPayload = useMemo(() => {
+    const cleanAcc = formAccountNumber.trim();
+    const cleanMerchant = formMerchantId.trim();
+    if (!cleanAcc && !cleanMerchant) return '';
+    return buildPaymentQrPayload({
+      qrType: formQrType,
+      bankName: formBankName,
+      accountNumber: cleanAcc,
+      accountOwner: formAccountOwner.trim(),
+      merchantId: cleanMerchant || undefined,
+      terminalId: formTerminalId.trim() || undefined,
+      amount: 50000,
+      purpose: 'TEST QR',
+    });
+  }, [
+    formQrType,
+    formBankName,
+    formAccountNumber,
+    formAccountOwner,
+    formMerchantId,
+    formTerminalId,
+  ]);
+
+  const resetAccountForm = () => {
+    setShowAccountForm(false);
+    setEditingAccountId(null);
+    setFormQrType('vietqr');
+    setFormBankName(VIETNAM_BANKS[0].name);
+    setFormAccountNumber('');
+    setFormAccountOwner('');
+    setFormMerchantId('');
+    setFormTerminalId('');
+    setAccountFormError('');
+  };
+
+  const openAddAccountForm = () => {
+    setEditingAccountId(null);
+    setFormQrType('vietqr');
+    setFormBankName(VIETNAM_BANKS[0].name);
+    setFormAccountNumber('');
+    setFormAccountOwner(primaryAccount?.accountOwner || '');
+    setFormMerchantId('');
+    setFormTerminalId('');
+    setAccountFormError('');
+    setShowAccountForm(true);
+  };
+
+  const openEditAccountForm = (acc: StoreBankAccount) => {
+    setEditingAccountId(acc.id);
+    setFormQrType(acc.qrType);
+    setFormBankName(acc.bankName || VIETNAM_BANKS[0].name);
+    setFormAccountNumber(acc.accountNumber);
+    setFormAccountOwner(acc.accountOwner);
+    setFormMerchantId(acc.merchantId ?? '');
+    setFormTerminalId(acc.terminalId ?? '');
+    setAccountFormError('');
+    setShowAccountForm(true);
+  };
+
+  const commitBankAccounts = (nextList: StoreBankAccount[], nextDefaultId?: string) => {
+    const resolvedDefault =
+      nextList.find((a) => a.id === nextDefaultId) ??
+      nextList.find((a) => a.isDefault) ??
+      nextList[0];
+    const normalizedList = nextList.map((a) => ({
+      ...a,
+      isDefault: resolvedDefault ? a.id === resolvedDefault.id : false,
+    }));
+
+    onUpdateSettings({
+      ...settings,
+      storeName: storeName.trim() || settings.storeName,
+      phone: phone.trim(),
+      address: address.trim(),
+      bankAccounts: normalizedList,
+      defaultBankAccountId: resolvedDefault?.id ?? '',
+      bankName: resolvedDefault?.bankName ?? '',
+      bankAccount: resolvedDefault?.accountNumber ?? '',
+      bankOwner: resolvedDefault?.accountOwner ?? '',
+    });
+  };
+
+  const handleSaveBankAccount = () => {
+    const cleanAcc = formAccountNumber.trim();
+    const cleanMerchant = formMerchantId.trim();
+    if (!cleanAcc && !cleanMerchant) {
+      setAccountFormError(`Vui lòng nhập ${formQrMeta.accountLabel.toLowerCase()}.`);
+      return;
+    }
+
+    const newEntry: StoreBankAccount = {
+      id: editingAccountId || `bank-${Date.now()}`,
+      qrType: formQrType,
+      bankName: formBankName.trim() || formQrMeta.shortLabel,
+      accountNumber: cleanAcc || cleanMerchant,
+      accountOwner: formAccountOwner.trim().toUpperCase(),
+      merchantId: cleanMerchant || undefined,
+      terminalId: formTerminalId.trim() || undefined,
+      isDefault:
+        editingAccountId !== null
+          ? configuredAccounts.find((a) => a.id === editingAccountId)?.isDefault
+          : configuredAccounts.length === 0,
+    };
+
+    const nextList =
+      editingAccountId !== null
+        ? configuredAccounts.map((a) => (a.id === editingAccountId ? newEntry : a))
+        : [...configuredAccounts, newEntry];
+
+    const targetDefaultId =
+      newEntry.isDefault || !primaryAccount ? newEntry.id : primaryAccount.id;
+    commitBankAccounts(nextList, targetDefaultId);
+    resetAccountForm();
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2500);
+  };
+
+  const handleSetDefaultAccount = (accountId: string) => {
+    commitBankAccounts(configuredAccounts, accountId);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2500);
+  };
+
+  const handleDeleteAccount = (accountId: string) => {
+    const nextList = configuredAccounts.filter((a) => a.id !== accountId);
+    const nextDefault =
+      primaryAccount?.id === accountId ? nextList[0]?.id : primaryAccount?.id;
+    commitBankAccounts(nextList, nextDefault);
+    if (editingAccountId === accountId) {
+      resetAccountForm();
+    }
+  };
+
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     if (!storeName.trim()) {
@@ -234,17 +424,36 @@ export function ReportsView({
       return;
     }
     setSettingsError('');
-    onUpdateSettings({
-      ...settings,
-      storeName: storeName.trim(),
-      phone: phone.trim(),
-      address: address.trim(),
-      bankName: bankName.trim(),
-      bankAccount: bankAccount.trim(),
-      bankOwner: bankOwner.trim(),
-    });
+    commitBankAccounts(configuredAccounts, primaryAccount?.id);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2500);
+  };
+
+  const handleLinkFolderAction = async () => {
+    if (!onLinkWindowsFolder) return;
+    const res = await onLinkWindowsFolder();
+    if (!res.message) return;
+    setStorageActionError(!res.ok);
+    setStorageActionNotice(res.message);
+    setTimeout(() => setStorageActionNotice(''), 5000);
+  };
+
+  const handleUnlinkFolderAction = async () => {
+    if (!onUnlinkWindowsFolder) return;
+    await onUnlinkWindowsFolder();
+    setStorageActionError(false);
+    setStorageActionNotice('Đã ngắt liên kết thư mục đồng bộ ngoài. Dữ liệu vẫn lưu cục bộ trên máy này.');
+    setTimeout(() => setStorageActionNotice(''), 4000);
+  };
+
+  const handleOpenDataFolder = async () => {
+    if (!onOpenWindowsDataFolder) return;
+    const ok = await onOpenWindowsDataFolder();
+    if (!ok) {
+      setStorageActionError(true);
+      setStorageActionNotice('Không thể mở thư mục trên hệ thống này.');
+      setTimeout(() => setStorageActionNotice(''), 3500);
+    }
   };
 
   const handleDownloadBackup = () => {
@@ -474,15 +683,15 @@ export function ReportsView({
         </div>
       </div>
 
-      {/* Store Settings + JSON Backup + Reset Data */}
+      {/* Store Settings + Multi-Bank QR + Windows Local Storage */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-5">
           <div className="border-b border-slate-200 pb-3">
             <h2 className="text-sm font-semibold text-slate-900">
-              Thông tin cửa hàng &amp; tài khoản chuyển khoản
+              Thông tin cửa hàng &amp; tài khoản ngân hàng / QR
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Hiển thị trên hoá đơn in và màn hình thanh toán chuyển khoản VietQR
+              Hỗ trợ 55+ ngân hàng &amp; chuẩn VietQR, VNPay-QR, ViettelPay, Payoo, ThaiQR PromptPay
             </p>
           </div>
 
@@ -522,67 +731,423 @@ export function ReportsView({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Ngân hàng</label>
-                <select
-                  value={bankName}
-                  onChange={(e) => setBankName(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
-                >
-                  {VIETNAM_BANKS.map((bank) => (
-                    <option key={bank.bin} value={bank.name}>
-                      {bank.name} ({bank.shortName})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Số tài khoản</label>
-                <input
-                  type="text"
-                  value={bankAccount}
-                  onChange={(e) => setBankAccount(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Chủ tài khoản</label>
-                <input
-                  type="text"
-                  value={bankOwner}
-                  onChange={(e) => setBankOwner(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center justify-between pt-1">
               <span
                 className={`text-xs font-medium ${
                   settingsError ? 'text-red-600' : 'text-emerald-700'
                 }`}
               >
-                {settingsError || (savedNotice ? 'Đã lưu thông tin cửa hàng.' : '')}
+                {settingsError || (savedNotice ? 'Đã lưu thông tin cửa hàng & tài khoản QR.' : '')}
               </span>
               <button
                 type="submit"
                 className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors"
               >
-                Lưu thông tin
+                Lưu thông tin cửa hàng
               </button>
             </div>
           </form>
+
+          {/* Multi-Bank / Multi-QR Accounts Manager */}
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+                  <QrCode className="w-3.5 h-3.5 text-teal-700" />
+                  Tài khoản nhận thanh toán QR ({configuredAccounts.length})
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Có thể thêm nhiều ngân hàng &amp; ví khác nhau để đổi nhanh ngay tại quầy bán hàng
+                </p>
+              </div>
+              {!showAccountForm && (
+                <button
+                  type="button"
+                  onClick={openAddAccountForm}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Thêm ngân hàng / QR
+                </button>
+              )}
+            </div>
+
+            {configuredAccounts.length === 0 ? (
+              <div className="p-4 border border-dashed border-slate-300 rounded-md text-center space-y-2">
+                <p className="text-xs text-slate-500">
+                  Chưa có tài khoản ngân hàng hoặc ví QR nào được cấu hình.
+                </p>
+                {!showAccountForm && (
+                  <button
+                    type="button"
+                    onClick={openAddAccountForm}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Thêm tài khoản đầu tiên
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {configuredAccounts.map((acc) => {
+                  const meta = getQrProviderMeta(acc.qrType);
+                  const isDefault = primaryAccount?.id === acc.id;
+                  return (
+                    <div
+                      key={acc.id}
+                      className={`p-3 rounded-md border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                        isDefault
+                          ? 'bg-teal-50/50 border-teal-300'
+                          : 'bg-slate-50/70 border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-slate-900 text-white">
+                            {meta.shortLabel}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-900 truncate">
+                            {acc.bankName}
+                          </span>
+                          {isDefault && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-800">
+                              <Star className="w-3 h-3 fill-teal-700 text-teal-700" />
+                              Mặc định
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-700 font-mono-tabular">
+                          {acc.accountNumber}
+                          {acc.accountOwner ? ` · ${acc.accountOwner}` : ''}
+                          {acc.merchantId && acc.merchantId !== acc.accountNumber
+                            ? ` · MID: ${acc.merchantId}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetDefaultAccount(acc.id)}
+                            className="px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50"
+                          >
+                            Đặt mặc định
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEditAccountForm(acc)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Sửa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAccount(acc.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50"
+                          aria-label={`Xoá tài khoản ${acc.bankName}`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Xoá
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {showAccountForm && (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-slate-900">
+                    {editingAccountId ? 'Chỉnh sửa tài khoản thanh toán' : 'Thêm tài khoản / cổng QR mới'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={resetAccountForm}
+                    className="text-xs text-slate-500 hover:text-slate-800"
+                  >
+                    Đóng
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1.5">
+                    Chuẩn mã QR thanh toán
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {QR_PAYMENT_PROVIDERS.map((provider) => {
+                      const active = formQrType === provider.id;
+                      return (
+                        <button
+                          key={provider.id}
+                          type="button"
+                          onClick={() => {
+                            setFormQrType(provider.id);
+                            setAccountFormError('');
+                            if (!editingAccountId) {
+                              if (provider.id === 'viettelpay') {
+                                setFormBankName('Viettel Money');
+                              } else if (provider.id === 'thaiqr') {
+                                setFormBankName('PromptPay (ThaiQR)');
+                              } else if (provider.id === 'vnpay') {
+                                setFormBankName('VNPay-QR');
+                              } else if (provider.id === 'payoo') {
+                                setFormBankName('Payoo QR');
+                              } else if (
+                                formBankName === 'PromptPay (ThaiQR)' ||
+                                formBankName === 'VNPay-QR' ||
+                                formBankName === 'Payoo QR'
+                              ) {
+                                setFormBankName(VIETNAM_BANKS[0].name);
+                              }
+                            }
+                          }}
+                          className={`px-2 py-2 text-xs font-semibold rounded border text-center transition-colors ${
+                            active
+                              ? 'bg-teal-700 text-white border-teal-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {provider.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">{formQrMeta.description}</p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Ngân hàng / Cổng thanh toán
+                    </label>
+                    <select
+                      value={formBankName}
+                      onChange={(e) => setFormBankName(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    >
+                      {formBankName &&
+                        !VIETNAM_BANKS.some((b) => b.name === formBankName) &&
+                        !['VNPay-QR', 'Payoo QR', 'PromptPay (ThaiQR)'].includes(formBankName) && (
+                          <option value={formBankName}>{formBankName}</option>
+                        )}
+                      <optgroup label="Cổng thanh toán & Ví QR">
+                        <option value="VNPay-QR">VNPay-QR (VNPAY)</option>
+                        <option value="Payoo QR">Payoo QR (PAYOO)</option>
+                        <option value="PromptPay (ThaiQR)">PromptPay (ThaiQR)</option>
+                      </optgroup>
+                      {BANK_GROUPS.map((grp) => {
+                        const banks = VIETNAM_BANKS.filter((b) => b.group === grp.key);
+                        if (banks.length === 0) return null;
+                        return (
+                          <optgroup key={grp.key} label={grp.label}>
+                            {banks.map((bank) => (
+                              <option key={bank.bin} value={bank.name}>
+                                {bank.name} ({bank.shortName})
+                              </option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      {formQrMeta.accountLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={formAccountNumber}
+                      onChange={(e) => setFormAccountNumber(e.target.value)}
+                      placeholder={formQrMeta.accountPlaceholder}
+                      className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Tên chủ tài khoản / Cửa hàng
+                    </label>
+                    <input
+                      type="text"
+                      value={formAccountOwner}
+                      onChange={(e) => setFormAccountOwner(e.target.value)}
+                      placeholder="VD: NGUYEN VAN A"
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                </div>
+
+                {(formQrType === 'vnpay' || formQrType === 'payoo') && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Mã Merchant ID (tuỳ chọn)
+                      </label>
+                      <input
+                        type="text"
+                        value={formMerchantId}
+                        onChange={(e) => setFormMerchantId(e.target.value)}
+                        placeholder={
+                          formQrType === 'vnpay' ? 'VD: VNPAYMERCHANT01' : 'VD: PAYOO123456'
+                        }
+                        className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Mã Terminal / Điểm bán (tuỳ chọn)
+                      </label>
+                      <input
+                        type="text"
+                        value={formTerminalId}
+                        onChange={(e) => setFormTerminalId(e.target.value)}
+                        placeholder="VD: QUAY01"
+                        className="w-full px-3 py-2 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {previewQrPayload && (
+                  <div className="flex items-center gap-3 p-2.5 bg-white border border-slate-200 rounded">
+                    <QrCodeSvg value={previewQrPayload} size={72} label="Xem trước mã QR" />
+                    <div className="text-[11px] text-slate-600 space-y-0.5 min-w-0">
+                      <p className="font-semibold text-slate-800">
+                        Xem trước mã {formQrMeta.shortLabel} (mẫu 50.000đ)
+                      </p>
+                      <p className="truncate">
+                        {formBankName} · {formAccountNumber || formMerchantId}
+                      </p>
+                      <p className="text-slate-400 font-mono-tabular">
+                        EMVCo CRC16 · Chuẩn {formQrMeta.currencyLabel}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {accountFormError && (
+                  <p className="text-xs font-medium text-red-600">{accountFormError}</p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={resetAccountForm}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100"
+                  >
+                    Huỷ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveBankAccount}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800"
+                  >
+                    {editingAccountId ? 'Cập nhật tài khoản' : 'Lưu tài khoản QR'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
+        {/* Right column: Windows Local Storage + Backup + System Update */}
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="border-b border-slate-200 pb-3">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Sao lưu, khôi phục &amp; Reset dữ liệu
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Lưu trữ cục bộ trên máy Windows &amp; Hệ thống
+              </h2>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
+                <ShieldCheck className="w-3 h-3" />
+                100% nội bộ
+              </span>
+            </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Xuất toàn bộ dữ liệu ra tệp JSON hoặc đưa phần mềm về trạng thái ban đầu
+              Toàn bộ dữ liệu bán hàng, kho, công nợ được lưu ngay trên bộ nhớ máy tính Windows, không lưu lên server.
             </p>
+          </div>
+
+          {/* Windows Local Storage Status Box */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <HardDrive className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-xs font-semibold text-slate-900">
+                  {localStorageMeta?.mode === 'electron_disk'
+                    ? 'Đang lưu trực tiếp vào ổ đĩa máy Windows (.exe)'
+                    : localStorageMeta?.mode === 'windows_folder'
+                      ? `Đang đồng bộ trực tiếp vào thư mục Windows: "${localStorageMeta.folderName}"`
+                      : 'Đang lưu cục bộ trên bộ nhớ máy tính này'}
+                </p>
+                {localStorageMeta?.storeFilePath && (
+                  <p className="text-[11px] text-slate-600 font-mono-tabular break-all">
+                    Tệp dữ liệu: {localStorageMeta.storeFilePath}
+                  </p>
+                )}
+                {localStorageMeta?.lastSavedAt && (
+                  <p className="text-[11px] text-slate-500 font-mono-tabular">
+                    Ghi nhận gần nhất: {formatDateTime(localStorageMeta.lastSavedAt)}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {localStorageMeta?.isElectron && onOpenWindowsDataFolder && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenDataFolder()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-teal-700" />
+                  Mở thư mục dữ liệu Windows
+                </button>
+              )}
+
+              {!localStorageMeta?.isElectron &&
+                localStorageMeta?.folderSyncSupported &&
+                onLinkWindowsFolder && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLinkFolderAction()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded hover:bg-teal-50"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    {localStorageMeta.mode === 'windows_folder'
+                      ? 'Đổi thư mục lưu trên máy Windows'
+                      : 'Chọn thư mục trên máy Windows để tự động lưu'}
+                  </button>
+                )}
+
+              {!localStorageMeta?.isElectron &&
+                localStorageMeta?.mode === 'windows_folder' &&
+                onUnlinkWindowsFolder && (
+                  <button
+                    type="button"
+                    onClick={() => void handleUnlinkFolderAction()}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100"
+                  >
+                    Ngắt liên kết
+                  </button>
+                )}
+            </div>
+
+            {storageActionNotice && (
+              <p
+                className={`text-[11px] font-medium ${
+                  storageActionError ? 'text-red-600' : 'text-teal-700'
+                }`}
+              >
+                {storageActionNotice}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2.5">
@@ -624,12 +1189,12 @@ export function ReportsView({
           <div className="pt-3 border-t border-slate-200 space-y-2.5">
             <div>
               <p className="text-xs font-semibold text-slate-800">
-                Thiết bị quầy, Cài đặt Windows &amp; Cập nhật GitHub
+                Thiết bị quầy, Cài đặt Windows &amp; Cập nhật hệ thống
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 {printerConnected
                   ? `Máy in đang kết nối: ${printerLabel}`
-                  : printerLabel || 'Kết nối máy in nhiệt, máy quét mã, cài phần mềm lên Windows hoặc cập nhật từ GitHub'}
+                  : printerLabel || 'Cập nhật phần mềm trực tiếp từ github.com/Leegin01/QuanLyTapHoa'}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -668,7 +1233,7 @@ export function ReportsView({
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    Cập nhật từ GitHub
+                    Cập nhật hệ thống (GitHub)
                   </button>
                 </>
               )}

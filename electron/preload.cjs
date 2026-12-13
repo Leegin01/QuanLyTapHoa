@@ -1,7 +1,11 @@
-const { contextBridge } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('desktopRuntime', {
   isElectron: true,
   platform: process.platform,
   arch: process.arch,
+  getLocalStorageInfo: () => ipcRenderer.invoke('local-store:info'),
+  loadLocalStore: () => ipcRenderer.invoke('local-store:load'),
+  saveLocalStore: (jsonString) => ipcRenderer.invoke('local-store:save', jsonString),
+  openLocalDataFolder: () => ipcRenderer.invoke('local-store:open-folder'),
 });

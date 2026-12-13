@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Invoice, Product, StoreSettings } from '../types/store';
+import { BankPaymentEvent, Invoice, Product, StoreSettings } from '../types/store';
 import { normalizeScannedCode } from '../utils/barcode';
 import {
   EscPosEncoding,
@@ -9,6 +9,7 @@ import {
   PrinterConnectionMode,
   ReceiptPaperSize,
   SerialPortLike,
+  TagPrintKind,
   UsbDeviceLike,
   buildEscPosPriceTagBytes,
   buildEscPosReceiptBytes,
@@ -16,15 +17,18 @@ import {
   buildEscPosTransferQrBytes,
   buildTsplLabelBytes,
   buildTsplTestBytes,
+  isWebHidSupported,
   isWebSerialSupported,
   isWebUsbSupported,
   sendBytesToSerialPort,
   sendBytesToUsbPrinter,
   uint8ArrayToBase64,
 } from '../utils/escposPrinter';
+import { createScannerBurstTracker } from '../utils/scannerBurst';
 import {
   SpeakerChimeStyle,
   SpeakerTriggerMode,
+  SpeakerVoiceEngine,
   amountToVietnameseWords,
   formatSpeakerAnnouncement,
   speakPaymentAnnouncement,
@@ -36,7 +40,7 @@ import {
   saveTestPrintPdf,
   saveTransferQrPdf,
 } from '../utils/pdfPrinter';
-import { buildVietQrPayload } from '../utils/vietqr';
+import { buildQrForBankAccount, getPrimaryBankAccount } from '../utils/vietqr';
 
 const HARDWARE_STORAGE_KEY = 'quan_ly_tap_hoa_hardware_v2';
 
@@ -74,7 +78,10 @@ export interface HardwareSettings {
   // Dedicated barcode & price label printer
   labelMode: LabelPrinterMode;
   labelProtocol: LabelProtocol;
+  labelKind: TagPrintKind;
   labelSize: LabelPaperSize;
+  labelCustomWidthMm: number;
+  labelCustomHeightMm: number;
   labelLanHost: string;
   labelLanPort: number;
 
@@ -82,10 +89,14 @@ export interface HardwareSettings {
   hidScannerEnabled: boolean;
   hidAutoBurstFlush: boolean;
   beepEnabled: boolean;
+  autoHideCameraWhenScannerFound: boolean;
+  hidScannerConfirmed: boolean;
 
   // Payment-received voice speaker ("Loa thông báo nhận tiền")
   speakerEnabled: boolean;
   speakerMode: SpeakerTriggerMode;
+  speakerVoiceEngine: SpeakerVoiceEngine;
+  speakerAutoAnnounceBankQr: boolean;
   speakerChimeEnabled: boolean;
   speakerVoiceEnabled: boolean;
   speakerChimeStyle: SpeakerChimeStyle;
@@ -105,6 +116,13 @@ export interface DetectedHardwareInventory {
     productId?: number;
     kind: 'printer' | 'scanner' | 'unknown';
     suggestedPaper?: ReceiptPaperSize;
+    active: boolean;
+  }>;
+  hidDevices: Array<{
+    name: string;
+    vendorLabel: string;
+    vendorId?: number;
+    productId?: number;
     active: boolean;
   }>;
   serialPorts: Array<{
@@ -192,16 +210,23 @@ const DEFAULT_HARDWARE: HardwareSettings = {
 
   labelMode: 'pdf',
   labelProtocol: 'tspl',
+  labelKind: 'product',
   labelSize: '40x30',
+  labelCustomWidthMm: 60,
+  labelCustomHeightMm: 35,
   labelLanHost: '',
   labelLanPort: 9100,
 
   hidScannerEnabled: true,
   hidAutoBurstFlush: true,
   beepEnabled: true,
+  autoHideCameraWhenScannerFound: true,
+  hidScannerConfirmed: false,
 
   speakerEnabled: true,
   speakerMode: 'transfer_only',
+  speakerVoiceEngine: 'auto',
+  speakerAutoAnnounceBankQr: true,
   speakerChimeEnabled: true,
   speakerVoiceEnabled: true,
   speakerChimeStyle: 'tingting',
@@ -226,6 +251,21 @@ function loadHardwareSettings(): HardwareSettings {
         labelLanPort: Number.isInteger(Number(parsed.labelLanPort))
           ? Number(parsed.labelLanPort)
           : 9100,
+        labelCustomWidthMm: Number(parsed.labelCustomWidthMm) || 60,
+        labelCustomHeightMm: Number(parsed.labelCustomHeightMm) || 35,
+        autoHideCameraWhenScannerFound:
+          parsed.autoHideCameraWhenScannerFound === undefined
+            ? true
+            : Boolean(parsed.autoHideCameraWhenScannerFound),
+        speakerVoiceEngine:
+          parsed.speakerVoiceEngine === 'vietnamese_audio' ||
+          parsed.speakerVoiceEngine === 'browser'
+            ? parsed.speakerVoiceEngine
+            : 'auto',
+        speakerAutoAnnounceBankQr:
+          parsed.speakerAutoAnnounceBankQr === undefined
+            ? true
+            : Boolean(parsed.speakerAutoAnnounceBankQr),
       };
     }
   } catch {
@@ -287,6 +327,7 @@ async function postLanPrintBytes(host: string, port: number, bytes: Uint8Array) 
 
 export function useHardwareDevices(params: {
   onGlobalBarcodeScan: (code: string) => void;
+  storeName?: string;
 }) {
   const [hardware, setHardware] = useState<HardwareSettings>(loadHardwareSettings);
   const [printerLabel, setPrinterLabel] = useState<string>(() =>
@@ -319,14 +360,22 @@ export function useHardwareDevices(params: {
   const [lanScanning, setLanScanning] = useState<boolean>(false);
   const [speakerHasToken, setSpeakerHasToken] = useState<boolean>(false);
   const [lastSpeakerNotice, setLastSpeakerNotice] = useState<string>('');
+  const [recentBankPayments, setRecentBankPayments] = useState<BankPaymentEvent[]>([]);
+  const [bankWebhookHasSecret, setBankWebhookHasSecret] = useState<boolean>(false);
 
-  const [detected, setDetected] = useState<DetectedHardwareInventory>({
-    usbDevices: [],
-    serialPorts: [],
-    cameras: [],
-    hidLastDetectedAt: null,
-    hidDeviceSummary: 'Đầu đọc USB HID / Không dây 2.4GHz / Bluetooth (Sẵn sàng)',
-    scanning: false,
+  const [detected, setDetected] = useState<DetectedHardwareInventory>(() => {
+    const initial = loadHardwareSettings();
+    return {
+      usbDevices: [],
+      hidDevices: [],
+      serialPorts: [],
+      cameras: [],
+      hidLastDetectedAt: initial.hidScannerConfirmed ? new Date().toISOString() : null,
+      hidDeviceSummary: initial.hidScannerConfirmed
+        ? 'Đã phát hiện máy quét USB HID / 2.4GHz / Bluetooth'
+        : 'Đầu đọc USB HID / Không dây 2.4GHz / Bluetooth (Chờ tín hiệu quét hoặc ghép nối)',
+      scanning: false,
+    };
   });
 
   const serialPrinterRef = useRef<SerialPortLike | null>(null);
@@ -336,6 +385,9 @@ export function useHardwareDevices(params: {
   const serialScannerRef = useRef<SerialPortLike | null>(null);
   const scanCallbackRef = useRef(params.onGlobalBarcodeScan);
   const beepEnabledRef = useRef(hardware.beepEnabled);
+  const storeNameRef = useRef(params.storeName || 'Cửa hàng');
+  storeNameRef.current = params.storeName || 'Cửa hàng';
+  const seenBankEventIdsRef = useRef(new Set<string>());
   const hardwareRef = useRef(hardware);
   hardwareRef.current = hardware;
 
@@ -365,9 +417,11 @@ export function useHardwareDevices(params: {
 
   const refreshNetworkAndSpeakerStatus = useCallback(async () => {
     try {
-      const [netRes, spkRes] = await Promise.all([
+      const [netRes, spkRes, bankCfgRes, recentPayRes] = await Promise.all([
         fetch('/api/hardware/network'),
         fetch('/api/hardware/speaker-config'),
+        fetch('/api/payments/webhook-config'),
+        fetch('/api/payments/recent'),
       ]);
       if (netRes.ok) {
         const netData = (await netRes.json()) as {
@@ -386,6 +440,24 @@ export function useHardwareDevices(params: {
         const spkData = (await spkRes.json()) as { ok?: boolean; hasToken?: boolean };
         if (spkData.ok) {
           setSpeakerHasToken(Boolean(spkData.hasToken));
+        }
+      }
+      if (bankCfgRes.ok) {
+        const bankCfg = (await bankCfgRes.json()) as { ok?: boolean; hasSecret?: boolean };
+        if (bankCfg.ok) {
+          setBankWebhookHasSecret(Boolean(bankCfg.hasSecret));
+        }
+      }
+      if (recentPayRes.ok) {
+        const recentData = (await recentPayRes.json()) as {
+          ok?: boolean;
+          events?: BankPaymentEvent[];
+        };
+        if (recentData.ok && Array.isArray(recentData.events)) {
+          for (const ev of recentData.events) {
+            seenBankEventIdsRef.current.add(ev.id);
+          }
+          setRecentBankPayments(recentData.events.slice(0, 25));
         }
       }
     } catch {
@@ -440,10 +512,11 @@ export function useHardwareDevices(params: {
       void refreshNetworkAndSpeakerStatus();
 
       const usbList: DetectedHardwareInventory['usbDevices'] = [];
+      const hidList: DetectedHardwareInventory['hidDevices'] = [];
       const serialList: DetectedHardwareInventory['serialPorts'] = [];
       const cameraList: DetectedHardwareInventory['cameras'] = [];
 
-      // 1. Inspect authorized WebUSB devices (Printers / POS devices)
+      // 1. Inspect authorized WebUSB devices (Printers / POS scanners)
       if (isWebUsbSupported()) {
         try {
           const navUsb = navigator as unknown as {
@@ -487,11 +560,52 @@ export function useHardwareDevices(params: {
               productId: dev.productId,
               kind,
               suggestedPaper,
-              active: usbPrinterRef.current === dev || usbLabelPrinterRef.current === dev,
+              active:
+                kind === 'scanner' ||
+                usbPrinterRef.current === dev ||
+                usbLabelPrinterRef.current === dev,
             });
           }
         } catch {
           // Ignore getDevices errors
+        }
+      }
+
+      // 1b. Inspect authorized WebHID devices (USB HID / Bluetooth / 2.4GHz Barcode & QR Scanners)
+      if (isWebHidSupported()) {
+        try {
+          const navHid = navigator as unknown as {
+            hid: {
+              getDevices: () => Promise<
+                Array<{
+                  vendorId?: number;
+                  productId?: number;
+                  productName?: string;
+                  opened?: boolean;
+                  collections?: Array<{ usagePage?: number }>;
+                }>
+              >;
+            };
+          };
+          const hids = await navHid.hid.getDevices();
+          for (const h of hids) {
+            const vendor = describeVendor(h.vendorId);
+            const isBarcodeUsage = Boolean(
+              h.collections?.some((c) => c.usagePage === 0x8c)
+            );
+            const kind = classifyDeviceKind(h.productName, vendor.defaultKind);
+            if (isBarcodeUsage || kind === 'scanner' || hids.length > 0) {
+              hidList.push({
+                name: h.productName || vendor.name,
+                vendorLabel: vendor.name,
+                vendorId: h.vendorId,
+                productId: h.productId,
+                active: true,
+              });
+            }
+          }
+        } catch {
+          // Ignore WebHID errors
         }
       }
 
@@ -583,6 +697,11 @@ export function useHardwareDevices(params: {
       setDetected((prev) => ({
         ...prev,
         usbDevices: usbList,
+        hidDevices: hidList,
+        hidDeviceSummary:
+          hidList.length > 0
+            ? `Đã tìm thấy máy quét HID: ${hidList[0].name}`
+            : prev.hidDeviceSummary,
         serialPorts: serialList,
         cameras: cameraList,
         scanning: false,
@@ -590,13 +709,14 @@ export function useHardwareDevices(params: {
 
       if (opts?.announce) {
         const parts: string[] = [];
+        if (hidList.length > 0) parts.push(`${hidList.length} máy quét HID`);
         if (usbList.length > 0) parts.push(`${usbList.length} thiết bị USB`);
         if (serialList.length > 0) parts.push(`${serialList.length} cổng Serial`);
         if (cameraList.length > 0) parts.push(`${cameraList.length} Camera`);
         setHardwareStatusMsg(
           parts.length > 0
-            ? `Đã quét & nhận diện: ${parts.join(', ')} (cùng đầu đọc USB/Bluetooth HID sẵn sàng).`
-            : 'Đã quét thiết bị: USB/Bluetooth HID sẵn sàng. Nếu dùng máy in mạng Wi-Fi/LAN hãy bấm "Dò máy in LAN".'
+            ? `Đã quét & nhận diện: ${parts.join(', ')} (cùng đầu đọc USB HID / 2.4GHz / Bluetooth sẵn sàng).`
+            : 'Chưa phát hiện thiết bị cắm trực tiếp — hệ thống bật sẵn Quét bằng Camera và chờ tín hiệu máy quét USB/2.4GHz/Bluetooth HID.'
         );
       }
     },
@@ -617,6 +737,12 @@ export function useHardwareDevices(params: {
         removeEventListener?: (evt: string, fn: () => void) => void;
       };
     };
+    const navHid = navigator as unknown as {
+      hid?: {
+        addEventListener?: (evt: string, fn: () => void) => void;
+        removeEventListener?: (evt: string, fn: () => void) => void;
+      };
+    };
     const navSerial = navigator as unknown as {
       serial?: {
         addEventListener?: (evt: string, fn: () => void) => void;
@@ -626,6 +752,8 @@ export function useHardwareDevices(params: {
 
     navUsb.usb?.addEventListener?.('connect', onDeviceChanged);
     navUsb.usb?.addEventListener?.('disconnect', onDeviceChanged);
+    navHid.hid?.addEventListener?.('connect', onDeviceChanged);
+    navHid.hid?.addEventListener?.('disconnect', onDeviceChanged);
     navSerial.serial?.addEventListener?.('connect', onDeviceChanged);
     navSerial.serial?.addEventListener?.('disconnect', onDeviceChanged);
     navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChanged);
@@ -633,19 +761,37 @@ export function useHardwareDevices(params: {
     return () => {
       navUsb.usb?.removeEventListener?.('connect', onDeviceChanged);
       navUsb.usb?.removeEventListener?.('disconnect', onDeviceChanged);
+      navHid.hid?.removeEventListener?.('connect', onDeviceChanged);
+      navHid.hid?.removeEventListener?.('disconnect', onDeviceChanged);
       navSerial.serial?.removeEventListener?.('connect', onDeviceChanged);
       navSerial.serial?.removeEventListener?.('disconnect', onDeviceChanged);
       navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChanged);
     };
   }, [refreshDetectedDevices]);
 
+  const notifyHidScannerActivity = useCallback((code?: string) => {
+    if (code) setLastScannedCode(code);
+    setDetected((prev) => ({
+      ...prev,
+      hidLastDetectedAt: new Date().toISOString(),
+      hidDeviceSummary: 'Đã nhận diện máy quét USB HID / Không dây 2.4GHz / Bluetooth',
+    }));
+    setHardware((prev) =>
+      prev.hidScannerConfirmed ? prev : { ...prev, hidScannerConfirmed: true }
+    );
+  }, []);
+
   // Global USB / 2.4GHz / Bluetooth HID Keyboard-Wedge Barcode & QR Scanner Auto-Detector
   useEffect(() => {
     if (!hardware.hidScannerEnabled) return;
 
-    let buffer = '';
-    let fastBurstCount = 0;
-    let lastKeyTime = 0;
+    const tracker = createScannerBurstTracker({
+      maxInterKeyMs: 75,
+      resetGapMs: 120,
+      minFastTransitionsForAutoFlush: 3,
+      minLengthForAutoFlush: 4,
+      minLengthForTerminator: 3,
+    });
     let flushTimer: number | null = null;
 
     const clearTimer = () => {
@@ -658,15 +804,8 @@ export function useHardwareDevices(params: {
     const dispatchCode = (rawCode: string) => {
       clearTimer();
       const code = normalizeScannedCode(rawCode);
-      buffer = '';
-      fastBurstCount = 0;
       if (code.length < 3) return;
-      setLastScannedCode(code);
-      setDetected((prev) => ({
-        ...prev,
-        hidLastDetectedAt: new Date().toISOString(),
-        hidDeviceSummary: 'Đầu đọc USB / 2.4GHz / Bluetooth HID (Đã nhận tín hiệu quét)',
-      }));
+      notifyHidScannerActivity(code);
       if (beepEnabledRef.current) {
         playScanBeepSound();
       }
@@ -682,55 +821,48 @@ export function useHardwareDevices(params: {
         tag === 'select' ||
         Boolean(target?.isContentEditable);
 
-      if (isEditingField) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-      const now = Date.now();
-      const delta = now - lastKeyTime;
-      if (delta > 95) {
-        buffer = '';
-        fastBurstCount = 0;
-      } else if (delta <= 65) {
-        fastBurstCount += 1;
-      }
-      lastKeyTime = now;
-
-      const isTerminator = e.key === 'Enter' || (e.key === 'Tab' && fastBurstCount >= 3);
-      if (isTerminator) {
-        if (buffer.length >= 4) {
-          e.preventDefault();
-          dispatchCode(buffer);
-        } else {
-          clearTimer();
-          buffer = '';
-          fastBurstCount = 0;
-        }
+      if (isEditingField) {
+        clearTimer();
+        tracker.reset();
         return;
       }
 
-      if (e.key.length === 1) {
-        buffer += e.key;
-        // Support suffix-less scanners when enabled: flush rapid burst after short idle gap
-        if (hardwareRef.current.hidAutoBurstFlush) {
-          clearTimer();
-          flushTimer = window.setTimeout(() => {
-            if (fastBurstCount >= 4 && buffer.length >= 6) {
-              dispatchCode(buffer);
-            } else {
-              buffer = '';
-              fastBurstCount = 0;
-            }
-          }, 115);
-        }
+      const action = tracker.handleKey({
+        key: e.key,
+        timestampMs: Date.now(),
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+      });
+
+      if (action.type === 'commit') {
+        e.preventDefault();
+        dispatchCode(action.code);
+        return;
+      }
+
+      if (action.type === 'reset') {
+        clearTimer();
+        return;
+      }
+
+      if (action.type === 'buffering' && action.scheduleAutoFlush && hardwareRef.current.hidAutoBurstFlush) {
+        clearTimer();
+        flushTimer = window.setTimeout(() => {
+          const flushed = tracker.flushOnIdle();
+          if (flushed.type === 'commit') {
+            dispatchCode(flushed.code);
+          }
+        }, 115);
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       clearTimer();
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [hardware.hidScannerEnabled]);
+  }, [hardware.hidScannerEnabled, notifyHidScannerActivity]);
 
   const updateHardware = (patch: Partial<HardwareSettings>) => {
     setHardware((prev) => {
@@ -1045,12 +1177,18 @@ export function useHardwareDevices(params: {
   );
 
   const saveTransferQrAsPdf = useCallback(
-    (params: { settings: StoreSettings; amount: number; reference: string }): string => {
+    (params: {
+      settings: StoreSettings;
+      amount: number;
+      reference: string;
+      accountId?: string;
+    }): string => {
       return saveTransferQrPdf({
         settings: params.settings,
         amount: params.amount,
         reference: params.reference,
         paperSize: hardware.paperSize,
+        accountId: params.accountId,
       });
     },
     [hardware.paperSize]
@@ -1061,10 +1199,27 @@ export function useHardwareDevices(params: {
       products: Product[];
       settings: StoreSettings;
       codeType?: PriceTagCodeType;
+      tagKind?: TagPrintKind;
+      labelSize?: LabelPaperSize;
+      customWidthMm?: number;
+      customHeightMm?: number;
     }): string => {
-      return savePriceTagsPdf(params);
+      return savePriceTagsPdf({
+        products: params.products,
+        settings: params.settings,
+        codeType: params.codeType,
+        tagKind: params.tagKind ?? hardware.labelKind,
+        labelSize: params.labelSize ?? hardware.labelSize,
+        customWidthMm: params.customWidthMm ?? hardware.labelCustomWidthMm,
+        customHeightMm: params.customHeightMm ?? hardware.labelCustomHeightMm,
+      });
     },
-    []
+    [
+      hardware.labelCustomHeightMm,
+      hardware.labelCustomWidthMm,
+      hardware.labelKind,
+      hardware.labelSize,
+    ]
   );
 
   const printInvoiceDirect = useCallback(
@@ -1072,11 +1227,12 @@ export function useHardwareDevices(params: {
       invoice: Invoice,
       settings: StoreSettings
     ): Promise<{ mode: 'escpos' | 'pdf' | 'browser'; filename?: string; fallbackFromThermal?: boolean }> => {
+      const activeAccount = getPrimaryBankAccount(settings);
       const qrPayload =
-        invoice.paymentMethod === 'transfer' && settings.bankAccount
-          ? buildVietQrPayload({
-              bankName: settings.bankName,
-              accountNumber: settings.bankAccount,
+        invoice.paymentMethod === 'transfer' && activeAccount
+          ? buildQrForBankAccount({
+              account: activeAccount,
+              fallbackSettings: settings,
               amount: invoice.totalAmount,
               purpose: invoice.id,
             })
@@ -1090,6 +1246,7 @@ export function useHardwareDevices(params: {
             invoice,
             settings,
             paperSize: hardware.paperSize,
+            accountId: activeAccount?.id,
           });
           return { mode: 'pdf' as const, filename, fallbackFromThermal };
         }
@@ -1103,6 +1260,7 @@ export function useHardwareDevices(params: {
           settings,
           paperSize: hardware.paperSize,
           qrPayload,
+          account: activeAccount,
           encoding: hardware.escposEncoding,
           openCashDrawer: hardware.openCashDrawer && invoice.paymentMethod === 'cash',
         });
@@ -1164,10 +1322,12 @@ export function useHardwareDevices(params: {
       settings: StoreSettings;
       amount: number;
       reference: string;
+      accountId?: string;
     }): Promise<{ mode: 'escpos' | 'pdf' | 'browser'; filename?: string }> => {
-      const qrPayload = buildVietQrPayload({
-        bankName: params.settings.bankName,
-        accountNumber: params.settings.bankAccount,
+      const activeAccount = getPrimaryBankAccount(params.settings, params.accountId);
+      const qrPayload = buildQrForBankAccount({
+        account: activeAccount,
+        fallbackSettings: params.settings,
         amount: params.amount,
         purpose: params.reference,
       });
@@ -1179,6 +1339,7 @@ export function useHardwareDevices(params: {
             amount: params.amount,
             reference: params.reference,
             paperSize: hardware.paperSize,
+            account: activeAccount,
           });
           return { mode: 'pdf' as const, filename };
         }
@@ -1192,6 +1353,7 @@ export function useHardwareDevices(params: {
           reference: params.reference,
           paperSize: hardware.paperSize,
           qrPayload,
+          account: activeAccount,
           encoding: hardware.escposEncoding,
         });
 
@@ -1246,19 +1408,32 @@ export function useHardwareDevices(params: {
       products: Product[];
       settings: StoreSettings;
       codeType?: PriceTagCodeType;
+      tagKind?: TagPrintKind;
+      labelSize?: LabelPaperSize;
+      customWidthMm?: number;
+      customHeightMm?: number;
     }): Promise<{ mode: 'tspl' | 'escpos' | 'pdf' | 'browser'; filename?: string }> => {
+      const effectiveTagKind = params.tagKind ?? hardware.labelKind;
+      const effectiveLabelSize = params.labelSize ?? hardware.labelSize;
+      const effectiveCustomW = params.customWidthMm ?? hardware.labelCustomWidthMm;
+      const effectiveCustomH = params.customHeightMm ?? hardware.labelCustomHeightMm;
+
       const bytes =
         hardware.labelProtocol === 'tspl'
           ? buildTsplLabelBytes({
               products: params.products,
               settings: params.settings,
-              labelSize: hardware.labelSize,
+              labelSize: effectiveLabelSize,
+              tagKind: effectiveTagKind,
+              customWidthMm: effectiveCustomW,
+              customHeightMm: effectiveCustomH,
               codeType: params.codeType,
             })
           : buildEscPosPriceTagBytes({
               products: params.products,
               settings: params.settings,
               paperSize: hardware.paperSize,
+              tagKind: effectiveTagKind,
               codeType: params.codeType,
               encoding: hardware.escposEncoding,
             });
@@ -1304,7 +1479,15 @@ export function useHardwareDevices(params: {
             ? `Lỗi in tem trực tiếp (${err.message}). Đã tự động chuyển sang lưu PDF A4.`
             : 'Lỗi in tem trực tiếp. Đã tự động chuyển sang lưu PDF A4.'
         );
-        const filename = savePriceTagsPdf(params);
+        const filename = savePriceTagsPdf({
+          products: params.products,
+          settings: params.settings,
+          codeType: params.codeType,
+          tagKind: effectiveTagKind,
+          labelSize: effectiveLabelSize,
+          customWidthMm: effectiveCustomW,
+          customHeightMm: effectiveCustomH,
+        });
         return { mode: 'pdf', filename };
       }
 
@@ -1313,11 +1496,22 @@ export function useHardwareDevices(params: {
         return { mode: 'browser' };
       }
 
-      const filename = savePriceTagsPdf(params);
+      const filename = savePriceTagsPdf({
+        products: params.products,
+        settings: params.settings,
+        codeType: params.codeType,
+        tagKind: effectiveTagKind,
+        labelSize: effectiveLabelSize,
+        customWidthMm: effectiveCustomW,
+        customHeightMm: effectiveCustomH,
+      });
       return { mode: 'pdf', filename };
     },
     [
       hardware.escposEncoding,
+      hardware.labelCustomHeightMm,
+      hardware.labelCustomWidthMm,
+      hardware.labelKind,
       hardware.labelLanHost,
       hardware.labelLanPort,
       hardware.labelMode,
@@ -1411,6 +1605,64 @@ export function useHardwareDevices(params: {
   void buildTsplTestBytes;
 
   // ---------- Scanner Connections ----------
+  const connectHidScanner = async () => {
+    setHardwareStatusMsg('');
+    if (!isWebHidSupported()) {
+      setHardwareStatusMsg(
+        'Trình duyệt không hỗ trợ WebHID trực tiếp — bạn vẫn có thể quét trực tiếp bất kỳ lúc nào qua máy quét USB HID / 2.4GHz / Bluetooth toàn màn hình.'
+      );
+      return;
+    }
+    try {
+      const nav = navigator as unknown as {
+        hid: {
+          requestDevice: (opts: { filters: unknown[] }) => Promise<
+            Array<{ productName?: string; vendorId?: number; productId?: number; open?: () => Promise<void> }>
+          >;
+        };
+      };
+      const picked = await nav.hid.requestDevice({ filters: [] });
+      if (!picked || picked.length === 0) {
+        setHardwareStatusMsg('Bạn đã huỷ chọn thiết bị quét USB / Bluetooth HID.');
+        return;
+      }
+      const dev = picked[0];
+      try {
+        await dev.open?.();
+      } catch {
+        // Keyboard HID devices remain readable globally even if OS locks raw report opening
+      }
+      const name = dev.productName || describeVendor(dev.vendorId).name;
+      setDetected((prev) => ({
+        ...prev,
+        hidLastDetectedAt: new Date().toISOString(),
+        hidDeviceSummary: `Đã ghép nối máy quét: ${name}`,
+      }));
+      updateHardware({ hidScannerEnabled: true, hidScannerConfirmed: true });
+      setHardwareStatusMsg(
+        `Đã kết nối máy quét ${name}. Nút Quét Camera được tự động ẩn khi dùng đầu đọc vật lý.`
+      );
+      void refreshDetectedDevices({ autoReconnect: false, announce: false });
+    } catch (err) {
+      setHardwareStatusMsg(
+        err instanceof Error ? err.message : 'Không thể ghép nối máy quét USB / Bluetooth HID.'
+      );
+    }
+  };
+
+  const resetHidScannerDetection = () => {
+    setDetected((prev) => ({
+      ...prev,
+      hidDevices: [],
+      hidLastDetectedAt: null,
+      hidDeviceSummary: 'Đầu đọc USB HID / Không dây 2.4GHz / Bluetooth (Chờ tín hiệu quét)',
+    }));
+    updateHardware({ hidScannerConfirmed: false });
+    setHardwareStatusMsg(
+      'Đã đặt lại trạng thái máy quét HID — nút Quét Camera đã được bật lại nếu không cắm máy quét.'
+    );
+  };
+
   const connectSerialScanner = async () => {
     setHardwareStatusMsg('');
     if (!isWebSerialSupported()) {
@@ -1536,6 +1788,7 @@ export function useHardwareDevices(params: {
         chimeStyle: current.speakerChimeStyle,
         chimeEnabled: current.speakerChimeEnabled,
         voiceEnabled: current.speakerVoiceEnabled,
+        voiceEngine: current.speakerVoiceEngine,
       });
 
       let webhookOk: boolean | undefined;
@@ -1570,6 +1823,127 @@ export function useHardwareDevices(params: {
     },
     []
   );
+
+  // Live Bank QR Transfer Webhook SSE stream
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/payments/events');
+    const onBankPayment = (event: MessageEvent<string>) => {
+      try {
+        const ev = JSON.parse(event.data) as BankPaymentEvent;
+        if (!ev || !ev.id || seenBankEventIdsRef.current.has(ev.id)) return;
+        seenBankEventIdsRef.current.add(ev.id);
+        setRecentBankPayments((prev) => [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 25));
+
+        const current = hardwareRef.current;
+        if (current.speakerEnabled && current.speakerAutoAnnounceBankQr && ev.amount > 0) {
+          void announcePaymentReceived({
+            amount: ev.amount,
+            storeName: storeNameRef.current || 'Cửa hàng',
+            paymentMethod: 'transfer',
+            reference: ev.reference || ev.id,
+            force: true,
+          });
+        }
+      } catch {
+        // Ignore malformed SSE event
+      }
+    };
+    es.addEventListener('bank_payment', onBankPayment as EventListener);
+    return () => {
+      es.removeEventListener('bank_payment', onBankPayment as EventListener);
+      es.close();
+    };
+  }, [announcePaymentReceived]);
+
+  const saveBankWebhookSecret = async (secret: string): Promise<boolean> => {
+    setHardwareStatusMsg('');
+    try {
+      const res = await fetch('/api/payments/webhook-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret }),
+      });
+      const data = (await res.json()) as { ok?: boolean; hasSecret?: boolean; message?: string };
+      if (!res.ok || !data.ok) {
+        setHardwareStatusMsg(data.message || 'Không thể lưu mã bí mật Webhook ngân hàng.');
+        return false;
+      }
+      setBankWebhookHasSecret(Boolean(data.hasSecret));
+      setHardwareStatusMsg(data.message || 'Đã lưu mã bí mật Webhook ngân hàng trên máy chủ.');
+      return true;
+    } catch (err) {
+      setHardwareStatusMsg(
+        err instanceof Error ? err.message : 'Không thể lưu mã bí mật Webhook ngân hàng.'
+      );
+      return false;
+    }
+  };
+
+  const clearBankWebhookSecret = async () => {
+    setHardwareStatusMsg('');
+    try {
+      const res = await fetch('/api/payments/webhook-config', { method: 'DELETE' });
+      const data = (await res.json()) as { ok?: boolean; hasSecret?: boolean; message?: string };
+      setBankWebhookHasSecret(Boolean(data.hasSecret));
+      if (data.message) setHardwareStatusMsg(data.message);
+    } catch {
+      // Ignore delete failure
+    }
+  };
+
+  const simulateBankPayment = async (opts: {
+    amount: number;
+    reference?: string;
+    bankName?: string;
+  }): Promise<BankPaymentEvent | null> => {
+    setHardwareStatusMsg('');
+    try {
+      const res = await fetch('/api/payments/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: Math.round(opts.amount),
+          reference: opts.reference,
+          bankName: opts.bankName,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        events?: BankPaymentEvent[];
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setHardwareStatusMsg(data.message || 'Không thể giả lập nhận tiền chuyển khoản.');
+        return null;
+      }
+      const ev = Array.isArray(data.events) ? data.events[0] ?? null : null;
+      if (ev) {
+        // Also ensure state updates cleanly even if SSE event is delayed
+        if (!seenBankEventIdsRef.current.has(ev.id)) {
+          seenBankEventIdsRef.current.add(ev.id);
+          setRecentBankPayments((prev) =>
+            [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 25)
+          );
+          if (hardwareRef.current.speakerEnabled && hardwareRef.current.speakerAutoAnnounceBankQr) {
+            void announcePaymentReceived({
+              amount: ev.amount,
+              storeName: storeNameRef.current || 'Cửa hàng',
+              paymentMethod: 'transfer',
+              reference: ev.reference || ev.id,
+              force: true,
+            });
+          }
+        }
+      }
+      return ev;
+    } catch (err) {
+      setHardwareStatusMsg(
+        err instanceof Error ? err.message : 'Không thể giả lập nhận tiền chuyển khoản.'
+      );
+      return null;
+    }
+  };
 
   const replayLastAnnouncement = useCallback(async () => {
     const last = lastAnnouncementRef.current;
@@ -1617,6 +1991,28 @@ export function useHardwareDevices(params: {
     setHardwareStatusMsg('');
   };
 
+  const hasWebHidScanner = detected.hidDevices.length > 0;
+  const hasWebUsbScanner = detected.usbDevices.some((d) => d.kind === 'scanner');
+  const hasSerialScanner =
+    serialScannerConnected ||
+    detected.serialPorts.some((p) => p.role === 'scanner' && p.active);
+  const hasHidKeyboardScanner =
+    hardware.hidScannerEnabled &&
+    (Boolean(detected.hidLastDetectedAt) || hardware.hidScannerConfirmed);
+  const physicalScannerDetected =
+    hasWebHidScanner || hasWebUsbScanner || hasSerialScanner || hasHidKeyboardScanner;
+  const physicalScannerSource = hasWebHidScanner
+    ? `Máy quét HID (${detected.hidDevices[0].name})`
+    : hasSerialScanner
+      ? 'Máy quét cổng Serial / COM'
+      : hasWebUsbScanner
+        ? 'Máy quét USB POS'
+        : hasHidKeyboardScanner
+          ? 'Máy quét USB HID / 2.4GHz / Bluetooth'
+          : '';
+  const shouldHideCameraScanner =
+    physicalScannerDetected && hardware.autoHideCameraWhenScannerFound;
+
   return {
     hardware,
     printerLabel,
@@ -1624,6 +2020,9 @@ export function useHardwareDevices(params: {
     labelPrinterLabel,
     labelPrinterConnected,
     serialScannerConnected,
+    physicalScannerDetected,
+    physicalScannerSource,
+    shouldHideCameraScanner,
     lastScannedCode,
     hardwareStatusMsg,
     detected,
@@ -1632,6 +2031,8 @@ export function useHardwareDevices(params: {
     lanScanning,
     speakerHasToken,
     lastSpeakerNotice,
+    recentBankPayments,
+    bankWebhookHasSecret,
     refreshDetectedDevices,
     refreshNetworkAndSpeakerStatus,
     scanLanNetwork,
@@ -1655,10 +2056,16 @@ export function useHardwareDevices(params: {
     printTestPage,
     printLabelTestPage,
     saveTestPdfDirect,
+    connectHidScanner,
+    resetHidScannerDetection,
+    notifyHidScannerActivity,
     connectSerialScanner,
     disconnectSerialScanner,
     saveSpeakerToken,
     clearSpeakerToken,
+    saveBankWebhookSecret,
+    clearBankWebhookSecret,
+    simulateBankPayment,
     announcePaymentReceived,
     replayLastAnnouncement,
     testSpeaker,

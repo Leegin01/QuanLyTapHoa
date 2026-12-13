@@ -23,7 +23,7 @@ import {
   NetworkInterfaceInfo,
   NoPrinterFallbackMode,
 } from '../hooks/useHardwareDevices';
-import { StoreSettings } from '../types/store';
+import { BankPaymentEvent, StoreSettings } from '../types/store';
 import {
   EscPosEncoding,
   LabelPaperSize,
@@ -31,13 +31,17 @@ import {
   LabelProtocol,
   PrinterConnectionMode,
   ReceiptPaperSize,
+  TagPrintKind,
+  isWebHidSupported,
   isWebSerialSupported,
   isWebUsbSupported,
 } from '../utils/escposPrinter';
-import { formatDateTime } from '../utils/format';
+import { formatDateTime, formatVND } from '../utils/format';
+import { LABEL_SIZE_PRESETS, resolveLabelDimensionsMm } from '../utils/labelConfig';
 import {
   SpeakerChimeStyle,
   SpeakerTriggerMode,
+  SpeakerVoiceEngine,
   formatSpeakerAnnouncement,
 } from '../utils/paymentSpeaker';
 import { QrCodeSvg } from './QrCodeSvg';
@@ -53,6 +57,9 @@ interface HardwareModalProps {
   labelPrinterLabel: string;
   labelPrinterConnected: boolean;
   serialScannerConnected: boolean;
+  physicalScannerDetected: boolean;
+  physicalScannerSource: string;
+  shouldHideCameraScanner: boolean;
   lastScannedCode: string;
   statusMsg: string;
   detected: DetectedHardwareInventory;
@@ -64,6 +71,8 @@ interface HardwareModalProps {
   lanScanning: boolean;
   speakerHasToken: boolean;
   lastSpeakerNotice: string;
+  recentBankPayments: BankPaymentEvent[];
+  bankWebhookHasSecret: boolean;
   settings: StoreSettings;
   onUpdateHardware: (patch: Partial<HardwareSettings>) => void;
   onScanDevices: () => void;
@@ -80,12 +89,21 @@ interface HardwareModalProps {
   onPrintTest: () => void;
   onPrintLabelTest: () => void;
   onSaveTestPdf: () => void;
+  onConnectHidScanner: () => void;
+  onResetHidScanner: () => void;
   onConnectSerialScanner: () => void;
   onDisconnectSerialScanner: () => void;
   onOpenCameraScanner: () => void;
   onSaveSpeakerToken: (token: string) => Promise<boolean>;
   onClearSpeakerToken: () => void;
   onTestSpeaker: () => void;
+  onSaveBankWebhookSecret: (secret: string) => Promise<boolean>;
+  onClearBankWebhookSecret: () => void;
+  onSimulateBankPayment: (opts: {
+    amount: number;
+    reference?: string;
+    bankName?: string;
+  }) => Promise<BankPaymentEvent | null>;
 }
 
 export function HardwareModal({
@@ -97,6 +115,9 @@ export function HardwareModal({
   labelPrinterLabel,
   labelPrinterConnected,
   serialScannerConnected,
+  physicalScannerDetected,
+  physicalScannerSource,
+  shouldHideCameraScanner,
   lastScannedCode,
   statusMsg,
   detected,
@@ -105,6 +126,8 @@ export function HardwareModal({
   lanScanning,
   speakerHasToken,
   lastSpeakerNotice,
+  recentBankPayments,
+  bankWebhookHasSecret,
   settings,
   onUpdateHardware,
   onScanDevices,
@@ -121,22 +144,36 @@ export function HardwareModal({
   onPrintTest,
   onPrintLabelTest,
   onSaveTestPdf,
+  onConnectHidScanner,
+  onResetHidScanner,
   onConnectSerialScanner,
   onDisconnectSerialScanner,
   onOpenCameraScanner,
   onSaveSpeakerToken,
   onClearSpeakerToken,
   onTestSpeaker,
+  onSaveBankWebhookSecret,
+  onClearBankWebhookSecret,
+  onSimulateBankPayment,
 }: HardwareModalProps) {
   const [activeTab, setActiveTab] = useState<HardwareTab>('receipt');
   const [subnetInput, setSubnetInput] = useState<string>('');
   const [tokenInput, setTokenInput] = useState<string>('');
   const [savingToken, setSavingToken] = useState<boolean>(false);
+  const [bankSecretInput, setBankSecretInput] = useState<string>('');
+  const [savingBankSecret, setSavingBankSecret] = useState<boolean>(false);
+  const [simulatingBank, setSimulatingBank] = useState<boolean>(false);
 
   if (!isOpen) return null;
 
   const webUsbOk = isWebUsbSupported();
   const webSerialOk = isWebSerialSupported();
+  const webHidOk = isWebHidSupported();
+  const resolvedLabelDims = resolveLabelDimensionsMm(
+    hardware.labelSize,
+    hardware.labelCustomWidthMm,
+    hardware.labelCustomHeightMm
+  );
   const primaryLanIface =
     networkInfo.interfaces.find((i) => i.isPrivateLan) ?? networkInfo.interfaces[0];
   const speakerPreview = formatSpeakerAnnouncement({
@@ -159,6 +196,37 @@ export function HardwareModal({
       setSavingToken(false);
     }
   };
+
+  const handleSaveBankSecret = async () => {
+    if (!bankSecretInput.trim()) return;
+    setSavingBankSecret(true);
+    try {
+      const ok = await onSaveBankWebhookSecret(bankSecretInput);
+      if (ok) {
+        setBankSecretInput('');
+      }
+    } finally {
+      setSavingBankSecret(false);
+    }
+  };
+
+  const handleSimulateBank = async () => {
+    setSimulatingBank(true);
+    try {
+      await onSimulateBankPayment({
+        amount: 50000,
+        reference: 'TT-TEST',
+        bankName: 'VietQR Demo',
+      });
+    } finally {
+      setSimulatingBank(false);
+    }
+  };
+
+  const webhookEndpointUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/payments/bank-webhook`
+      : '/api/payments/bank-webhook';
 
   return (
     <div
@@ -499,7 +567,7 @@ export function HardwareModal({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Chế độ in tem
@@ -521,6 +589,22 @@ export function HardwareModal({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Loại tem mặc định
+                  </label>
+                  <select
+                    value={hardware.labelKind}
+                    onChange={(e) =>
+                      onUpdateHardware({ labelKind: e.target.value as TagPrintKind })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="product">Tem mã hàng (Dán sản phẩm)</option>
+                    <option value="shelf">Tem giá kệ hàng (Kẹp viền kệ)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
                     Giao thức lệnh in tem
                   </label>
                   <select
@@ -537,7 +621,7 @@ export function HardwareModal({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Kích thước con tem (TSPL)
+                    Kích thước con tem
                   </label>
                   <select
                     value={hardware.labelSize}
@@ -546,13 +630,61 @@ export function HardwareModal({
                     }
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
                   >
-                    <option value="35x22">35 x 22 mm (Tem siêu thị nhỏ)</option>
-                    <option value="40x30">40 x 30 mm (Phổ biến nhất)</option>
-                    <option value="50x30">50 x 30 mm (Tem ngang rộng)</option>
-                    <option value="58x40">58 x 40 mm (Tem lớn / Mã QR)</option>
+                    {LABEL_SIZE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label} — {preset.description}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
+
+              {hardware.labelSize === 'custom' ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3 bg-teal-50/50 border border-teal-200 rounded-md items-end">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Chiều rộng tem (mm)
+                    </label>
+                    <input
+                      type="number"
+                      min={25}
+                      max={180}
+                      value={hardware.labelCustomWidthMm}
+                      onChange={(e) =>
+                        onUpdateHardware({
+                          labelCustomWidthMm: Number(e.target.value) || 50,
+                        })
+                      }
+                      className="w-full px-3 py-1.5 text-sm font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Chiều cao tem (mm)
+                    </label>
+                    <input
+                      type="number"
+                      min={15}
+                      max={120}
+                      value={hardware.labelCustomHeightMm}
+                      onChange={(e) =>
+                        onUpdateHardware({
+                          labelCustomHeightMm: Number(e.target.value) || 30,
+                        })
+                      }
+                      className="w-full px-3 py-1.5 text-sm font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <p className="col-span-2 sm:col-span-1 text-xs text-teal-800 font-medium">
+                    Khổ áp dụng: {resolvedLabelDims.label}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Khổ đang chọn: <strong className="text-slate-700">{resolvedLabelDims.label}</strong> (
+                  {hardware.labelKind === 'shelf' ? 'Tem giá kệ hàng' : 'Tem mã hàng'} · Áp dụng cho cả in nhiệt TSPL2 và xuất PDF A4).
+                </p>
+              )}
 
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
                 <div className="flex items-center gap-1.5">
@@ -642,16 +774,49 @@ export function HardwareModal({
               <div className="flex items-center justify-between border-b border-slate-200 pb-2 gap-2 flex-wrap">
                 <div>
                   <h4 className="text-sm font-semibold text-slate-900">
-                    Máy quét mã vạch 1D &amp; Mã QR 2D (Có dây, 2.4GHz, Bluetooth, Serial, Camera)
+                    Máy quét mã vạch 1D &amp; Mã QR 2D (USB HID, 2.4GHz, Bluetooth, Serial, Camera)
                   </h4>
                   <p className="text-xs text-slate-500">
-                    Tự động lọc ký tự điều khiển / tiền tố AIM và tương thích cả đầu đọc không gửi phím Enter
+                    Nhận diện EAN-13/8, UPC, Code 128/39/93, ITF, Codabar, GS1 DataBar, QR Code, Data Matrix, Aztec, PDF417
                   </p>
                 </div>
                 {lastScannedCode && (
                   <span className="text-xs font-mono-tabular text-teal-700">
                     Mã gần nhất: {lastScannedCode}
                   </span>
+                )}
+              </div>
+
+              {/* Physical Scanner Connection Status Banner */}
+              <div
+                className={`p-3 rounded-md border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                  physicalScannerDetected
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <p className="font-semibold">
+                    {physicalScannerDetected
+                      ? `Đã tìm thấy kết nối máy quét: ${physicalScannerSource}`
+                      : 'Chưa tìm thấy kết nối máy quét mã QR / mã vạch chuyên dụng'}
+                  </p>
+                  <p className="text-[11px] opacity-90">
+                    {physicalScannerDetected
+                      ? shouldHideCameraScanner
+                        ? 'Nút Quét Camera trên màn hình Quầy & Kho hàng đang được tự động ẩn.'
+                        : 'Bạn đang giữ bật nút Quét Camera cùng với máy quét vật lý.'
+                      : 'Hệ thống tự động hiển thị nút Quét bằng Camera máy tính tại Quầy bán hàng & Kho hàng.'}
+                  </p>
+                </div>
+                {physicalScannerDetected && !serialScannerConnected && (
+                  <button
+                    type="button"
+                    onClick={onResetHidScanner}
+                    className="px-2.5 py-1.5 text-[11px] font-medium bg-white border border-emerald-300 text-emerald-900 rounded hover:bg-emerald-100 shrink-0 whitespace-nowrap"
+                  >
+                    Đặt lại trạng thái máy quét HID
+                  </button>
                 )}
               </div>
 
@@ -688,6 +853,23 @@ export function HardwareModal({
 
                 <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
                   <span className="flex items-center gap-2.5 text-xs text-slate-800 font-medium">
+                    <Camera className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span>
+                      Tự động ẩn nút Quét Camera khi tìm thấy kết nối máy quét mã QR / mã vạch
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hardware.autoHideCameraWhenScannerFound}
+                    onChange={(e) =>
+                      onUpdateHardware({ autoHideCameraWhenScannerFound: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
+                  <span className="flex items-center gap-2.5 text-xs text-slate-800 font-medium">
                     <Volume2 className="w-4 h-4 text-teal-700 shrink-0" />
                     <span>Phát âm báo &ldquo;tít&rdquo; khi quét thành công</span>
                   </span>
@@ -703,11 +885,26 @@ export function HardwareModal({
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
+                  onClick={onConnectHidScanner}
+                  disabled={!webHidOk}
+                  title={
+                    !webHidOk
+                      ? 'Trình duyệt hiện tại không bật WebHID — vẫn quét USB HID/2.4GHz/Bluetooth trực tiếp bình thường'
+                      : 'Chọn đầu đọc USB HID hoặc Bluetooth để nhận diện ngay'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Usb className="w-3.5 h-3.5" />
+                  Ghép nối máy quét USB HID / Bluetooth
+                </button>
+
+                <button
+                  type="button"
                   onClick={onOpenCameraScanner}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
                 >
                   <Camera className="w-3.5 h-3.5 text-teal-700" />
-                  Mở Camera quét mã (Hỗ trợ chọn Webcam USB)
+                  Mở Camera quét mã (Webcam / Camera máy)
                 </button>
 
                 {serialScannerConnected ? (
@@ -726,7 +923,7 @@ export function HardwareModal({
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
                   >
                     <ScanBarcode className="w-3.5 h-3.5" />
-                    Kết nối máy quét cổng Serial / COM
+                    Kết nối cổng Serial / COM
                   </button>
                 )}
               </div>
@@ -734,6 +931,12 @@ export function HardwareModal({
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs space-y-1">
                 <p className="font-semibold text-slate-800">Trạng thái đầu đọc &amp; Camera</p>
                 <p className="text-teal-800">{detected.hidDeviceSummary}</p>
+                {detected.hidDevices.length > 0 && (
+                  <p className="text-slate-600 font-mono-tabular">
+                    Thiết bị HID đã cấp quyền:{' '}
+                    {detected.hidDevices.map((d) => `${d.name} (${d.vendorLabel})`).join(' · ')}
+                  </p>
+                )}
                 <p className="text-slate-600">
                   Camera khả dụng:{' '}
                   {detected.cameras.length > 0
@@ -805,10 +1008,31 @@ export function HardwareModal({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="speaker-voice-engine" className="block text-xs font-medium text-slate-700 mb-1">
+                    Nguồn giọng đọc Tiếng Việt
+                  </label>
+                  <select
+                    id="speaker-voice-engine"
+                    value={hardware.speakerVoiceEngine}
+                    onChange={(e) =>
+                      onUpdateHardware({
+                        speakerVoiceEngine: e.target.value as SpeakerVoiceEngine,
+                      })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    <option value="auto">Tự động (Giọng Việt chuẩn + dự phòng offline)</option>
+                    <option value="vietnamese_audio">Giọng đọc Tiếng Việt trực tuyến</option>
+                    <option value="browser">Giọng trình duyệt / Windows SAPI</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="speaker-volume" className="block text-xs font-medium text-slate-700 mb-1">
                     Âm lượng ({Math.round(hardware.speakerVolume * 100)}%)
                   </label>
                   <input
+                    id="speaker-volume"
                     type="range"
                     min={0.2}
                     max={1}
@@ -822,10 +1046,11 @@ export function HardwareModal({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="speaker-rate" className="block text-xs font-medium text-slate-700 mb-1">
                     Tốc độ giọng đọc ({hardware.speakerRate.toFixed(1)}x)
                   </label>
                   <input
+                    id="speaker-rate"
                     type="range"
                     min={0.8}
                     max={1.3}
@@ -837,6 +1062,18 @@ export function HardwareModal({
                     className="w-full accent-teal-700"
                   />
                 </div>
+
+                <label className="sm:col-span-2 flex items-center justify-between gap-2 p-2.5 bg-teal-50/70 border border-teal-200 rounded-md text-xs font-medium text-teal-950 cursor-pointer">
+                  <span>Tự động đọc loa ngay khi nhận tiền chuyển khoản qua mã QR ngân hàng</span>
+                  <input
+                    type="checkbox"
+                    checked={hardware.speakerAutoAnnounceBankQr}
+                    onChange={(e) =>
+                      onUpdateHardware({ speakerAutoAnnounceBankQr: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                </label>
               </div>
 
               <div className="space-y-2">
@@ -865,6 +1102,88 @@ export function HardwareModal({
                 <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-3 py-1.5">
                   Đọc thử ví dụ (125.000 đ): <strong className="text-teal-800">&ldquo;{speakerPreview}&rdquo;</strong>
                 </p>
+              </div>
+
+              {/* Bank Transfer Webhook Listener */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      Nhận thông báo biến động số dư tự động qua QR Ngân hàng (Webhook)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Tương thích SePay, Casso, PayOS, app đọc SMS ngân hàng (MacroDroid / Tasker)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={simulatingBank}
+                    onClick={() => void handleSimulateBank()}
+                    className="px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-300 rounded-md hover:bg-teal-50 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {simulatingBank ? 'Đang gửi...' : 'Giả lập nhận tiền QR 50.000 đ'}
+                  </button>
+                </div>
+
+                <div className="text-[11px] bg-white border border-slate-200 rounded px-2.5 py-1.5 font-mono-tabular text-slate-700 break-all">
+                  POST {webhookEndpointUrl}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="password"
+                    value={bankSecretInput}
+                    onChange={(e) => setBankSecretInput(e.target.value)}
+                    placeholder={
+                      bankWebhookHasSecret
+                        ? 'Đã lưu Secret Webhook ngân hàng (nhập mới nếu cần đổi)'
+                        : 'Secret / API Key xác thực Webhook (tuỳ chọn — lưu trên máy chủ)'
+                    }
+                    className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingBankSecret || !bankSecretInput.trim()}
+                    onClick={() => void handleSaveBankSecret()}
+                    className="px-3 py-1.5 text-xs font-medium text-white bg-slate-800 rounded-md hover:bg-slate-900 disabled:opacity-45"
+                  >
+                    {savingBankSecret ? 'Đang lưu...' : 'Lưu Secret'}
+                  </button>
+                  {bankWebhookHasSecret && (
+                    <button
+                      type="button"
+                      onClick={onClearBankWebhookSecret}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Xoá Secret
+                    </button>
+                  )}
+                </div>
+
+                {recentBankPayments.length > 0 && (
+                  <div className="pt-1 border-t border-slate-200 space-y-1">
+                    <p className="text-[11px] font-medium text-slate-600">
+                      Giao dịch chuyển khoản vừa nhận ({recentBankPayments.length}):
+                    </p>
+                    <ul className="space-y-1 max-h-28 overflow-y-auto">
+                      {recentBankPayments.slice(0, 5).map((ev) => (
+                        <li
+                          key={ev.id}
+                          className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded px-2.5 py-1"
+                        >
+                          <span className="text-slate-700 truncate">
+                            <strong>{ev.bankName}</strong> ·{' '}
+                            <span className="font-mono-tabular">{ev.reference || ev.content}</span>
+                          </span>
+                          <span className="font-mono-tabular font-semibold text-emerald-700 shrink-0">
+                            +{formatVND(ev.amount)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
               {/* Optional Wi-Fi / LAN Smart Speaker Webhook */}
@@ -1135,6 +1454,11 @@ export function HardwareModal({
                 <div className="bg-slate-50 border border-slate-200 rounded p-3 space-y-1">
                   <p className="font-semibold text-slate-700">Camera &amp; Máy quét</p>
                   <p className="text-teal-800 truncate">{detected.hidDeviceSummary}</p>
+                  {detected.hidDevices.length > 0 && (
+                    <p className="text-slate-600 truncate font-mono-tabular">
+                      HID: {detected.hidDevices.map((d) => d.name).join(', ')}
+                    </p>
+                  )}
                   <p className="text-slate-600 truncate">
                     Camera:{' '}
                     {detected.cameras.length > 0

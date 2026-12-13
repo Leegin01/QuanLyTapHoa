@@ -1,9 +1,12 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Barcode,
   Camera,
+  CheckCircle2,
   ClipboardCheck,
   Download,
+  Loader2,
   PackagePlus,
   Pencil,
   Plus,
@@ -15,18 +18,23 @@ import {
   X,
 } from 'lucide-react';
 import {
-  PRODUCT_CATEGORIES,
   Product,
-  ProductCategory,
   StockAdjustmentReason,
   StockAdjustmentRecord,
   StockInRecord,
   StoreSettings,
+  mergeProductCategories,
 } from '../types/store';
+import {
+  OnlineBarcodeLookupResult,
+  ScannedProductClassification,
+  analyzeScannedProductCode,
+} from '../utils/barcodeClassifier';
 import {
   findProductMatchByScannedCode,
   generateRandomEan13Sku,
   isMissingOrInternalSku,
+  normalizeScannedCode,
 } from '../utils/barcode';
 import {
   downloadCsv,
@@ -36,9 +44,23 @@ import {
   getExpiryStatus,
   getStockStatus,
 } from '../utils/format';
+import {
+  LABEL_SIZE_PRESETS,
+  LabelPaperSize,
+  TagPrintKind,
+  resolveLabelDimensionsMm,
+} from '../utils/labelConfig';
 import { PriceTagCodeType } from '../utils/pdfPrinter';
+import { createScannerBurstTracker } from '../utils/scannerBurst';
 import { BarcodeSvg } from './BarcodeSvg';
 import { QrCodeSvg } from './QrCodeSvg';
+
+export interface PrintTagsConfigOptions {
+  tagKind: TagPrintKind;
+  labelSize: LabelPaperSize;
+  customWidthMm?: number;
+  customHeightMm?: number;
+}
 
 interface InventoryViewProps {
   products: Product[];
@@ -64,19 +86,37 @@ interface InventoryViewProps {
   onDeleteProduct: (id: string) => void;
   onPrintTags: (
     products: Product[],
-    codeType: PriceTagCodeType
+    codeType: PriceTagCodeType,
+    options?: PrintTagsConfigOptions
   ) =>
     | Promise<{ mode: 'tspl' | 'escpos' | 'pdf' | 'browser'; filename?: string }>
     | { mode: 'tspl' | 'escpos' | 'pdf' | 'browser'; filename?: string };
-  onSaveTagsPdf: (products: Product[], codeType: PriceTagCodeType) => string;
+  onSaveTagsPdf: (
+    products: Product[],
+    codeType: PriceTagCodeType,
+    options?: PrintTagsConfigOptions
+  ) => string;
+  labelKind?: TagPrintKind;
+  labelSize?: LabelPaperSize;
+  labelCustomWidthMm?: number;
+  labelCustomHeightMm?: number;
+  onUpdateLabelConfig?: (patch: {
+    labelKind?: TagPrintKind;
+    labelSize?: LabelPaperSize;
+    labelCustomWidthMm?: number;
+    labelCustomHeightMm?: number;
+  }) => void;
   scannedBarcode?: { code: string; seq: number } | null;
   onOpenCameraScanner?: () => void;
+  hideCameraScanner?: boolean;
+  hidAutoBurstFlush?: boolean;
+  onNotifyPhysicalScanner?: (code: string) => void;
 }
 
 interface ProductFormState {
   sku: string;
   name: string;
-  category: ProductCategory;
+  category: string;
   unit: string;
   costPrice: string;
   sellPrice: string;
@@ -128,18 +168,31 @@ export function InventoryView({
   onDeleteProduct,
   onPrintTags,
   onSaveTagsPdf,
+  labelKind = 'product',
+  labelSize = '40x30',
+  labelCustomWidthMm = 60,
+  labelCustomHeightMm = 35,
+  onUpdateLabelConfig,
   scannedBarcode,
   onOpenCameraScanner,
+  hideCameraScanner = false,
+  hidAutoBurstFlush = true,
+  onNotifyPhysicalScanner,
 }: InventoryViewProps) {
   const [activeTab, setActiveTab] = useState<'products' | 'history' | 'adjustments'>('products');
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [alertFilter, setAlertFilter] = useState<'all' | 'lowStock' | 'expiring'>('all');
+
+  const availableCategories = useMemo(() => mergeProductCategories(products), [products]);
 
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState('');
+  const [scanClassification, setScanClassification] =
+    useState<ScannedProductClassification | null>(null);
+  const [lookingUpOnline, setLookingUpOnline] = useState(false);
 
   const [restockTarget, setRestockTarget] = useState<Product | null>(null);
   const [restockQty, setRestockQty] = useState('12');
@@ -159,6 +212,10 @@ export function InventoryView({
   const [tagModalOpen, setTagModalOpen] = useState(false);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [tagCodeType, setTagCodeType] = useState<PriceTagCodeType>('barcode');
+  const [localTagKind, setLocalTagKind] = useState<TagPrintKind>(labelKind);
+  const [localLabelSize, setLocalLabelSize] = useState<LabelPaperSize>(labelSize);
+  const [localCustomWidthMm, setLocalCustomWidthMm] = useState<number>(labelCustomWidthMm);
+  const [localCustomHeightMm, setLocalCustomHeightMm] = useState<number>(labelCustomHeightMm);
   const [tagNotice, setTagNotice] = useState('');
   const [tagOverrides, setTagOverrides] = useState<
     Record<string, { sku?: string; sellPrice?: string; autoGeneratedSku?: boolean }>
@@ -172,6 +229,39 @@ export function InventoryView({
   const noticeTimerRef = useRef<number | null>(null);
   const lastHandledScanSeqRef = useRef<number>(0);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const categoryInputRef = useRef<HTMLInputElement>(null);
+  const dirtyFieldsRef = useRef<{ name: boolean; category: boolean; unit: boolean }>({
+    name: false,
+    category: false,
+    unit: false,
+  });
+  const pendingLookupCodeRef = useRef<string>('');
+  const lastAutoClassifiedInputRef = useRef<string>('');
+  const searchBurstTrackerRef = useRef(
+    createScannerBurstTracker({
+      resetGapMs: 120,
+      minFastTransitionsForAutoFlush: 3,
+      minLengthForAutoFlush: 4,
+      minLengthForTerminator: 3,
+    })
+  );
+  const searchBurstTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setLocalTagKind(labelKind);
+  }, [labelKind]);
+
+  useEffect(() => {
+    setLocalLabelSize(labelSize);
+  }, [labelSize]);
+
+  useEffect(() => {
+    setLocalCustomWidthMm(labelCustomWidthMm);
+  }, [labelCustomWidthMm]);
+
+  useEffect(() => {
+    setLocalCustomHeightMm(labelCustomHeightMm);
+  }, [labelCustomHeightMm]);
 
   const showInventoryNotice = (msg: string, ms = 3600) => {
     setInventoryNotice(msg);
@@ -188,6 +278,9 @@ export function InventoryView({
     return () => {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
+      }
+      if (searchBurstTimerRef.current !== null) {
+        window.clearTimeout(searchBurstTimerRef.current);
       }
     };
   }, []);
@@ -236,22 +329,127 @@ export function InventoryView({
     return set;
   };
 
+  const runAutoClassification = (rawCode: string) => {
+    const trimmed = rawCode.trim();
+    pendingLookupCodeRef.current = '';
+    lastAutoClassifiedInputRef.current = trimmed;
+    setLookingUpOnline(false);
+
+    if (!trimmed) {
+      setScanClassification(null);
+      return;
+    }
+
+    const localResult = analyzeScannedProductCode(trimmed);
+    setScanClassification(localResult);
+
+    setForm((prev) => {
+      if (localResult.recognized) {
+        return {
+          ...prev,
+          sku: localResult.sku || trimmed,
+          category: dirtyFieldsRef.current.category
+            ? prev.category
+            : localResult.category || prev.category,
+          unit: dirtyFieldsRef.current.unit ? prev.unit : localResult.unit || prev.unit || 'Cái',
+          name: dirtyFieldsRef.current.name ? prev.name : localResult.name || prev.name,
+          sellPrice: localResult.sellPrice ? String(localResult.sellPrice) : prev.sellPrice,
+          costPrice: localResult.costPrice ? String(localResult.costPrice) : prev.costPrice,
+          expiryDate: localResult.expiryDate || prev.expiryDate,
+        };
+      }
+      return {
+        ...prev,
+        sku: localResult.sku || trimmed,
+        category: dirtyFieldsRef.current.category ? prev.category : '',
+        name: dirtyFieldsRef.current.name ? prev.name : '',
+        unit: dirtyFieldsRef.current.unit ? prev.unit : 'Cái',
+      };
+    });
+
+    if (!localResult.recognized || !localResult.name) {
+      window.setTimeout(() => nameInputRef.current?.focus(), 60);
+    }
+
+    const lookupCode = localResult.sku;
+    const shouldLookupOnline =
+      Boolean(lookupCode) &&
+      /^[A-Za-z0-9\-_.]{8,32}$/.test(lookupCode) &&
+      (!localResult.recognized || !localResult.name);
+
+    if (shouldLookupOnline) {
+      pendingLookupCodeRef.current = lookupCode;
+      setLookingUpOnline(true);
+      void fetch(`/api/products/barcode-lookup/${encodeURIComponent(lookupCode)}`)
+        .then((res) => (res.ok ? (res.json() as Promise<OnlineBarcodeLookupResult>) : null))
+        .then((onlineResult) => {
+          if (pendingLookupCodeRef.current !== lookupCode || !onlineResult?.found) return;
+          const enriched = analyzeScannedProductCode(trimmed, onlineResult);
+          setScanClassification(enriched);
+          setForm((prev) => ({
+            ...prev,
+            name:
+              !dirtyFieldsRef.current.name && enriched.name && !prev.name.trim()
+                ? enriched.name
+                : prev.name,
+            category:
+              !dirtyFieldsRef.current.category && enriched.category && !prev.category.trim()
+                ? enriched.category
+                : prev.category,
+            unit:
+              !dirtyFieldsRef.current.unit && enriched.unit
+                ? enriched.unit
+                : prev.unit,
+          }));
+        })
+        .catch(() => {
+          // Offline / lookup unavailable — local manual classification remains active
+        })
+        .finally(() => {
+          if (pendingLookupCodeRef.current === lookupCode) {
+            setLookingUpOnline(false);
+          }
+        });
+    }
+  };
+
   const openCreateModal = (prefillSku?: string) => {
     setEditingProduct(null);
-    const nextSku = prefillSku?.trim() || generateRandomEan13Sku(collectAllSkus());
+    dirtyFieldsRef.current = { name: false, category: false, unit: false };
+    pendingLookupCodeRef.current = '';
+    lastAutoClassifiedInputRef.current = '';
+    setLookingUpOnline(false);
+    setFormError('');
+
+    const trimmed = prefillSku?.trim() || '';
+    if (trimmed) {
+      setForm({
+        ...EMPTY_FORM,
+        sku: trimmed,
+        name: '',
+        category: '',
+      });
+      setIsFormOpen(true);
+      runAutoClassification(trimmed);
+      return;
+    }
+
+    const nextSku = generateRandomEan13Sku(collectAllSkus());
+    setScanClassification(null);
     setForm({
       ...EMPTY_FORM,
       sku: nextSku,
     });
-    setFormError('');
     setIsFormOpen(true);
-    if (prefillSku?.trim()) {
-      window.setTimeout(() => nameInputRef.current?.focus(), 60);
-    }
   };
 
   const openEditModal = (product: Product) => {
     setEditingProduct(product);
+    dirtyFieldsRef.current = { name: false, category: false, unit: false };
+    pendingLookupCodeRef.current = '';
+    lastAutoClassifiedInputRef.current = '';
+    setLookingUpOnline(false);
+    setScanClassification(null);
     setForm({
       sku: product.sku,
       name: product.name,
@@ -304,7 +502,7 @@ export function InventoryView({
     setTagModalOpen(false);
     openCreateModal(code);
     showInventoryNotice(
-      `Mã "${code}" chưa có trong kho — đã điền sẵn mã SKU để bạn thêm sản phẩm mới.`
+      `Đã quét mã mới "${code}" — kiểm tra phân loại hoặc nhập thông tin để thêm vào kho.`
     );
   };
 
@@ -329,8 +527,15 @@ export function InventoryView({
     const stock = Number(form.stock);
     const minStock = Number(form.minStock);
 
-    if (!form.name.trim() || !form.sku.trim() || !form.unit.trim()) {
-      setFormError('Vui lòng nhập đầy đủ mã SKU, tên sản phẩm và đơn vị tính.');
+    if (!form.name.trim() || !form.sku.trim() || !form.unit.trim() || !form.category.trim()) {
+      setFormError(
+        !form.category.trim()
+          ? 'Vui lòng chọn hoặc nhập Danh mục sản phẩm trước khi lưu.'
+          : 'Vui lòng nhập đầy đủ mã SKU, tên sản phẩm, danh mục và đơn vị tính.'
+      );
+      if (!form.category.trim()) {
+        categoryInputRef.current?.focus();
+      }
       return;
     }
     if (
@@ -399,7 +604,7 @@ export function InventoryView({
     const payload: Omit<Product, 'id'> = {
       sku: cleanSku,
       name: form.name.trim(),
-      category: form.category,
+      category: form.category.trim(),
       unit: form.unit.trim(),
       costPrice: Math.max(0, Math.round(costPrice)),
       sellPrice: Math.max(0, Math.round(sellPrice)),
@@ -789,7 +994,7 @@ export function InventoryView({
 
         {activeTab === 'products' && (
           <div className="flex items-center gap-2 flex-wrap">
-            {onOpenCameraScanner && (
+            {onOpenCameraScanner && !hideCameraScanner && (
               <button
                 type="button"
                 onClick={onOpenCameraScanner}
@@ -839,11 +1044,62 @@ export function InventoryView({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   onKeyDown={(e) => {
+                    const clearBurstTimer = () => {
+                      if (searchBurstTimerRef.current !== null) {
+                        window.clearTimeout(searchBurstTimerRef.current);
+                        searchBurstTimerRef.current = null;
+                      }
+                    };
+
+                    const action = searchBurstTrackerRef.current.handleKey({
+                      key: e.key,
+                      timestampMs: Date.now(),
+                      ctrlKey: e.ctrlKey,
+                      metaKey: e.metaKey,
+                      altKey: e.altKey,
+                    });
+
+                    if (action.type === 'commit') {
+                      clearBurstTimer();
+                      const clean = normalizeScannedCode(action.code);
+                      if (action.wasFastBurst && clean) {
+                        e.preventDefault();
+                        onNotifyPhysicalScanner?.(clean);
+                        handleInventoryBarcodeScan(clean);
+                        setSearch('');
+                        return;
+                      }
+                    } else if (action.type === 'reset') {
+                      clearBurstTimer();
+                    } else if (
+                      action.type === 'buffering' &&
+                      action.scheduleAutoFlush &&
+                      hidAutoBurstFlush
+                    ) {
+                      clearBurstTimer();
+                      searchBurstTimerRef.current = window.setTimeout(() => {
+                        const flushed = searchBurstTrackerRef.current.flushOnIdle();
+                        if (flushed.type === 'commit') {
+                          const clean = normalizeScannedCode(flushed.code);
+                          if (clean.length >= 4) {
+                            onNotifyPhysicalScanner?.(clean);
+                            handleInventoryBarcodeScan(clean);
+                            setSearch('');
+                          }
+                        }
+                      }, 115);
+                    }
+
                     if (e.key !== 'Enter' && e.key !== 'Tab') return;
-                    const q = search.trim();
+                    const q = normalizeScannedCode(search);
                     if (!q) return;
                     const match = findProductMatchByScannedCode(products, q);
-                    if (match || (e.key === 'Enter' && /^[a-z0-9\-_]{4,}$/i.test(q) && filteredProducts.length === 0)) {
+                    if (
+                      match ||
+                      (e.key === 'Enter' &&
+                        /^[a-z0-9\-_]{4,}$/i.test(q) &&
+                        filteredProducts.length === 0)
+                    ) {
                       e.preventDefault();
                       handleInventoryBarcodeScan(q);
                       setSearch('');
@@ -857,11 +1113,12 @@ export function InventoryView({
 
               <select
                 value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value as 'all' | ProductCategory)}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Lọc theo danh mục"
                 className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
               >
                 <option value="all">Tất cả danh mục</option>
-                {PRODUCT_CATEGORIES.map((cat) => (
+                {availableCategories.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>
@@ -1205,13 +1462,51 @@ export function InventoryView({
             </div>
 
             <form onSubmit={handleSaveForm} className="p-5 space-y-4 overflow-y-auto">
+              {(scanClassification || lookingUpOnline) && !editingProduct && (
+                <div
+                  className={`rounded-md border px-3.5 py-2.5 text-xs flex items-start gap-2.5 ${
+                    scanClassification?.recognized
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      : 'bg-amber-50 border-amber-300 text-amber-950'
+                  }`}
+                >
+                  {lookingUpOnline ? (
+                    <Loader2 className="w-4 h-4 text-teal-700 animate-spin shrink-0 mt-0.5" />
+                  ) : scanClassification?.recognized ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  )}
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <p className="font-semibold">
+                      {scanClassification?.recognized
+                        ? `Đã nhận diện (${scanClassification.sourceLabel}) → Danh mục: ${scanClassification.category}`
+                        : scanClassification?.warningMessage ||
+                          'Chưa nhận diện được loại hàng hoá từ mã vừa quét'}
+                    </p>
+                    {scanClassification && !scanClassification.recognized && (
+                      <p className="text-[11px] text-amber-800">
+                        Vui lòng nhập tay <strong>Tên sản phẩm</strong> và chọn hoặc tự nhập{' '}
+                        <strong>Danh mục hàng hoá</strong> bên dưới trước khi lưu.
+                      </p>
+                    )}
+                    {lookingUpOnline && (
+                      <p className="text-[11px] text-teal-700">
+                        Đang tra cứu thêm thông tin sản phẩm từ cơ sở dữ liệu mã vạch...
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="inv-sku" className="block text-xs font-medium text-slate-700 mb-1">
                     Mã SKU / Mã vạch (quét máy quét trực tiếp)
                   </label>
                   <div className="flex items-center gap-1.5">
                     <input
+                      id="inv-sku"
                       type="text"
                       value={form.sku}
                       onChange={(e) => setForm({ ...form, sku: e.target.value })}
@@ -1229,6 +1524,10 @@ export function InventoryView({
                             );
                             return;
                           }
+                          if (lastAutoClassifiedInputRef.current !== code) {
+                            dirtyFieldsRef.current = { name: false, category: false, unit: false };
+                            runAutoClassification(code);
+                          }
                         }
                         if (e.key === 'Enter') {
                           e.preventDefault();
@@ -1240,12 +1539,13 @@ export function InventoryView({
                     />
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setScanClassification(null);
                         setForm({
                           ...form,
                           sku: generateRandomEan13Sku(collectAllSkus([form.packSku])),
-                        })
-                      }
+                        });
+                      }}
                       title="Tạo mã SKU ngẫu nhiên chuẩn EAN-13"
                       className="px-2.5 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 shrink-0 whitespace-nowrap"
                     >
@@ -1254,32 +1554,69 @@ export function InventoryView({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Danh mục</label>
-                  <select
-                    value={form.category}
-                    onChange={(e) =>
-                      setForm({ ...form, category: e.target.value as ProductCategory })
-                    }
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  <label
+                    htmlFor="inv-category"
+                    className="block text-xs font-medium text-slate-700 mb-1"
                   >
-                    {PRODUCT_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
+                    Danh mục (chọn hoặc tự nhập mới)
+                  </label>
+                  <input
+                    ref={categoryInputRef}
+                    id="inv-category"
+                    type="text"
+                    list="inventory-category-presets"
+                    value={form.category}
+                    onChange={(e) => {
+                      dirtyFieldsRef.current.category = true;
+                      setForm({ ...form, category: e.target.value });
+                    }}
+                    placeholder="VD: Đồ gia dụng, Văn phòng phẩm..."
+                    className={`w-full px-3 py-2 text-sm border rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600 ${
+                      scanClassification && !scanClassification.recognized && !form.category.trim()
+                        ? 'border-amber-400 bg-amber-50/40'
+                        : 'border-slate-200'
+                    }`}
+                  />
+                  <datalist id="inventory-category-presets">
+                    {availableCategories.map((cat) => (
+                      <option key={cat} value={cat} />
                     ))}
-                  </select>
+                  </datalist>
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {availableCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          dirtyFieldsRef.current.category = true;
+                          setForm((prev) => ({ ...prev, category: cat }));
+                        }}
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+                          form.category === cat
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label htmlFor="inv-name" className="block text-xs font-medium text-slate-700 mb-1">
                   Tên sản phẩm
                 </label>
                 <input
+                  id="inv-name"
                   ref={nameInputRef}
                   type="text"
                   value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  onChange={(e) => {
+                    dirtyFieldsRef.current.name = true;
+                    setForm({ ...form, name: e.target.value });
+                  }}
                   placeholder="Ví dụ: Sữa đặc Ông Thọ 380g"
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
                 />
@@ -1287,13 +1624,17 @@ export function InventoryView({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="inv-unit" className="block text-xs font-medium text-slate-700 mb-1">
                     Đơn vị lẻ
                   </label>
                   <input
+                    id="inv-unit"
                     type="text"
                     value={form.unit}
-                    onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                    onChange={(e) => {
+                      dirtyFieldsRef.current.unit = true;
+                      setForm({ ...form, unit: e.target.value });
+                    }}
                     placeholder="Lon, Gói, Chai..."
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
                   />
@@ -1693,23 +2034,86 @@ export function InventoryView({
       )}
 
       {/* Shelf Price & Barcode Tag Print Modal */}
-      {tagModalOpen && (
+      {tagModalOpen && (() => {
+        const resolvedTagDims = resolveLabelDimensionsMm(
+          localLabelSize,
+          localCustomWidthMm,
+          localCustomHeightMm
+        );
+        const tagOptions: PrintTagsConfigOptions = {
+          tagKind: localTagKind,
+          labelSize: localLabelSize,
+          customWidthMm: localCustomWidthMm,
+          customHeightMm: localCustomHeightMm,
+        };
+        const previewGridCols =
+          resolvedTagDims.widthMm >= 75
+            ? 'grid-cols-1 sm:grid-cols-2'
+            : 'grid-cols-2 sm:grid-cols-3';
+
+        return (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"
           aria-modal="true"
         >
           <div className="w-full max-w-5xl bg-white border border-slate-200 rounded-lg overflow-hidden max-h-[92vh] flex flex-col">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0 gap-3 flex-wrap">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  In tem giá kệ hàng &amp; mã hàng ({tagProducts.length} tem)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Sản phẩm chưa có mã vạch/QR được tạo SKU ngẫu nhiên chuẩn EAN-13 · Có thể nhập tay giá bán trực tiếp
-                </p>
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    In tem giá kệ hàng &amp; mã hàng ({tagProducts.length} tem · {resolvedTagDims.label})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Chọn loại tem (Mã hàng / Giá kệ), kích thước (mm) và kiểu mã (Mã vạch / Mã QR)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTagModalOpen(false)}
+                  className="p-1 text-slate-500 hover:text-slate-900 shrink-0"
+                  aria-label="Đóng"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <div className="flex items-center gap-3">
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Tag Kind Toggle */}
+                <div className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-md">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocalTagKind('product');
+                      onUpdateLabelConfig?.({ labelKind: 'product' });
+                      setTagNotice('');
+                    }}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      localTagKind === 'product'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Tem mã hàng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocalTagKind('shelf');
+                      onUpdateLabelConfig?.({ labelKind: 'shelf' });
+                      setTagNotice('');
+                    }}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      localTagKind === 'shelf'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Tem giá kệ hàng
+                  </button>
+                </div>
+
+                {/* Code Type Toggle */}
                 <div className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-md">
                   <button
                     type="button"
@@ -1717,7 +2121,7 @@ export function InventoryView({
                       setTagCodeType('barcode');
                       setTagNotice('');
                     }}
-                    className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                       tagCodeType === 'barcode'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1731,7 +2135,7 @@ export function InventoryView({
                       setTagCodeType('qr');
                       setTagNotice('');
                     }}
-                    className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                       tagCodeType === 'qr'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1740,13 +2144,63 @@ export function InventoryView({
                     Mã QR
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setTagModalOpen(false)}
-                  className="p-1 text-slate-500 hover:text-slate-900"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+                {/* Size Selector */}
+                <div className="flex items-center gap-1.5 flex-wrap w-full sm:w-auto min-w-0">
+                  <label htmlFor="tag-size-select" className="text-xs font-medium text-slate-600 shrink-0">
+                    Kích thước:
+                  </label>
+                  <select
+                    id="tag-size-select"
+                    value={localLabelSize}
+                    onChange={(e) => {
+                      const nextSize = e.target.value as LabelPaperSize;
+                      setLocalLabelSize(nextSize);
+                      onUpdateLabelConfig?.({ labelSize: nextSize });
+                      setTagNotice('');
+                    }}
+                    className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    {LABEL_SIZE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label} — {preset.description}
+                      </option>
+                    ))}
+                  </select>
+
+                  {localLabelSize === 'custom' && (
+                    <div className="inline-flex items-center gap-1 text-xs">
+                      <input
+                        type="number"
+                        min={25}
+                        max={180}
+                        value={localCustomWidthMm}
+                        onChange={(e) => {
+                          const w = Number(e.target.value) || 50;
+                          setLocalCustomWidthMm(w);
+                          onUpdateLabelConfig?.({ labelCustomWidthMm: w });
+                        }}
+                        aria-label="Chiều rộng tem tuỳ chỉnh (mm)"
+                        className="w-16 px-2 py-1 text-xs font-mono-tabular bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-teal-600"
+                      />
+                      <span className="text-slate-500">×</span>
+                      <input
+                        type="number"
+                        min={15}
+                        max={120}
+                        value={localCustomHeightMm}
+                        onChange={(e) => {
+                          const h = Number(e.target.value) || 30;
+                          setLocalCustomHeightMm(h);
+                          onUpdateLabelConfig?.({ labelCustomHeightMm: h });
+                        }}
+                        aria-label="Chiều cao tem tuỳ chỉnh (mm)"
+                        className="w-16 px-2 py-1 text-xs font-mono-tabular bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-teal-600"
+                      />
+                      <span className="text-slate-500">mm</span>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -2002,64 +2456,122 @@ export function InventoryView({
                   <div
                     id="printable-receipt"
                     data-paper="a4"
-                    className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-white"
+                    className={`grid ${previewGridCols} gap-3 bg-white`}
                   >
                     {tagProducts.map((p) => (
                       <div
                         key={p.id}
-                        className="border border-slate-300 rounded p-3 flex flex-col justify-between gap-2 break-inside-avoid bg-white"
+                        className={`border rounded overflow-hidden flex flex-col justify-between break-inside-avoid bg-white ${
+                          localTagKind === 'shelf' ? 'border-teal-700' : 'border-slate-300 p-3 gap-2'
+                        }`}
                       >
-                        <div>
-                          <p className="text-[10px] text-slate-500 truncate">
-                            {settings.storeName}
-                          </p>
-                          <p className="text-xs font-semibold text-slate-900 leading-snug mt-0.5 line-clamp-2">
-                            {p.name}
-                          </p>
-                        </div>
-
-                        {tagCodeType === 'barcode' ? (
-                          <div className="space-y-1.5 pt-1.5 border-t border-dashed border-slate-200">
-                            <div>
-                              <p className="font-mono-tabular text-base font-bold text-slate-900">
-                                {formatVND(p.sellPrice)}
-                              </p>
-                              <p className="text-[10px] text-slate-500">
-                                /{p.unit}
-                                {p.packUnit && p.packPrice
-                                  ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}`
-                                  : ''}
-                              </p>
+                        {localTagKind === 'shelf' ? (
+                          <>
+                            <div className="bg-teal-700 text-white px-2.5 py-1 flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold truncate">
+                                {settings.storeName}
+                              </span>
+                              <span className="text-[9px] font-mono-tabular opacity-85 shrink-0">
+                                {resolvedTagDims.widthMm}×{resolvedTagDims.heightMm}
+                              </span>
                             </div>
-                            <BarcodeSvg
-                              value={p.sku}
-                              height={32}
-                              className="w-full h-8"
-                              label={`Mã vạch ${p.sku}`}
-                            />
-                            <p className="font-mono-tabular text-[10px] text-slate-500 text-center">
-                              {p.sku}
-                            </p>
-                          </div>
+                            <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                              <p className="text-xs font-bold text-slate-900 leading-snug line-clamp-2">
+                                {p.name}
+                              </p>
+                              <div className="flex items-end justify-between gap-2 border-t border-dashed border-slate-200 pt-1.5">
+                                <div className="min-w-0">
+                                  <p className="font-mono-tabular text-lg font-extrabold text-teal-800 leading-none">
+                                    {formatVND(p.sellPrice)}
+                                  </p>
+                                  <p className="text-[10px] text-slate-600 mt-1">
+                                    ĐVT: {p.unit}
+                                    {p.packUnit && p.packPrice
+                                      ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}`
+                                      : ''}
+                                  </p>
+                                </div>
+                                {tagCodeType === 'qr' && (
+                                  <QrCodeSvg value={p.sku} size={40} label={`SKU ${p.sku}`} />
+                                )}
+                              </div>
+                              {tagCodeType === 'barcode' ? (
+                                <div className="space-y-0.5 pt-1">
+                                  <BarcodeSvg
+                                    value={p.sku}
+                                    height={28}
+                                    className="w-full h-7"
+                                    label={`Mã vạch ${p.sku}`}
+                                  />
+                                  <p className="font-mono-tabular text-[10px] text-slate-500 text-center">
+                                    {p.sku}
+                                  </p>
+                                </div>
+                              ) : (
+                                <p className="font-mono-tabular text-[10px] text-slate-400 text-right">
+                                  SKU: {p.sku}
+                                </p>
+                              )}
+                            </div>
+                          </>
                         ) : (
                           <>
-                            <div className="flex items-end justify-between gap-2 pt-1.5 border-t border-dashed border-slate-200">
-                              <div>
-                                <p className="font-mono-tabular text-base font-bold text-slate-900">
-                                  {formatVND(p.sellPrice)}
-                                </p>
-                                <p className="text-[10px] text-slate-500">
-                                  /{p.unit}
-                                  {p.packUnit && p.packPrice
-                                    ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}`
-                                    : ''}
+                            <div>
+                              <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                                <span className="truncate">{settings.storeName}</span>
+                                <span className="font-mono-tabular shrink-0">
+                                  {resolvedTagDims.widthMm}×{resolvedTagDims.heightMm}
+                                </span>
+                              </div>
+                              <p className="text-xs font-semibold text-slate-900 leading-snug mt-0.5 line-clamp-2">
+                                {p.name}
+                              </p>
+                            </div>
+
+                            {tagCodeType === 'barcode' ? (
+                              <div className="space-y-1.5 pt-1.5 border-t border-dashed border-slate-200">
+                                <div>
+                                  <p className="font-mono-tabular text-base font-bold text-slate-900">
+                                    {formatVND(p.sellPrice)}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    /{p.unit}
+                                    {p.packUnit && p.packPrice
+                                      ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}`
+                                      : ''}
+                                  </p>
+                                </div>
+                                <BarcodeSvg
+                                  value={p.sku}
+                                  height={32}
+                                  className="w-full h-8"
+                                  label={`Mã vạch ${p.sku}`}
+                                />
+                                <p className="font-mono-tabular text-[10px] text-slate-500 text-center">
+                                  {p.sku}
                                 </p>
                               </div>
-                              <QrCodeSvg value={p.sku} size={42} label={`SKU ${p.sku}`} />
-                            </div>
-                            <p className="font-mono-tabular text-[10px] text-slate-400 text-center">
-                              {p.sku}
-                            </p>
+                            ) : (
+                              <>
+                                <div className="flex items-end justify-between gap-2 pt-1.5 border-t border-dashed border-slate-200">
+                                  <div>
+                                    <p className="font-mono-tabular text-base font-bold text-slate-900">
+                                      {formatVND(p.sellPrice)}
+                                    </p>
+                                    <p className="text-[10px] text-slate-500">
+                                      /{p.unit}
+                                      {p.packUnit && p.packPrice
+                                        ? ` · ${p.packUnit}: ${formatVND(p.packPrice)}`
+                                        : ''}
+                                    </p>
+                                  </div>
+                                  <QrCodeSvg value={p.sku} size={42} label={`SKU ${p.sku}`} />
+                                </div>
+                                <p className="font-mono-tabular text-[10px] text-slate-400 text-center">
+                                  {p.sku}
+                                </p>
+                              </>
+                            )}
                           </>
                         )}
                       </div>
@@ -2098,8 +2610,8 @@ export function InventoryView({
                   disabled={tagProducts.length === 0}
                   onClick={() => {
                     syncModifiedTagFieldsToCatalog();
-                    const filename = onSaveTagsPdf(tagProducts, tagCodeType);
-                    setTagNotice(`Đã tải xuống tệp PDF tem giá: ${filename}`);
+                    const filename = onSaveTagsPdf(tagProducts, tagCodeType, tagOptions);
+                    setTagNotice(`Đã tải xuống tệp PDF ${localTagKind === 'shelf' ? 'tem giá kệ' : 'tem mã hàng'} (${resolvedTagDims.label}): ${filename}`);
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-45"
                 >
@@ -2111,27 +2623,28 @@ export function InventoryView({
                   disabled={tagProducts.length === 0}
                   onClick={async () => {
                     syncModifiedTagFieldsToCatalog();
-                    const outcome = await onPrintTags(tagProducts, tagCodeType);
+                    const outcome = await onPrintTags(tagProducts, tagCodeType, tagOptions);
                     if (outcome.mode === 'tspl' || outcome.mode === 'escpos') {
                       setTagNotice(
-                        `Đã gửi lệnh in ${tagProducts.length} tem (${outcome.mode.toUpperCase()}) tới máy in tem.`
+                        `Đã gửi lệnh in ${tagProducts.length} tem (${outcome.mode.toUpperCase()} · ${resolvedTagDims.label}) tới máy in tem.`
                       );
                     } else if (outcome.mode === 'pdf') {
                       setTagNotice(
-                        `Chưa kết nối máy in tem — đã tự động lưu tệp PDF: ${outcome.filename ?? 'Tem-gia.pdf'}`
+                        `Chưa kết nối máy in tem — đã tự động lưu tệp PDF (${resolvedTagDims.label}): ${outcome.filename ?? 'Tem-gia.pdf'}`
                       );
                     }
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-45"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  In tem {tagCodeType === 'barcode' ? 'Mã vạch' : 'QR'} ({tagProducts.length})
+                  In {localTagKind === 'shelf' ? 'tem kệ' : 'tem mã'} ({tagProducts.length})
                 </button>
               </div>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
