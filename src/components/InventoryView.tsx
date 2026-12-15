@@ -1461,7 +1461,8 @@ export function InventoryView({
               </button>
             </div>
 
-            <form onSubmit={handleSaveForm} className="p-5 space-y-4 overflow-y-auto">
+            <form onSubmit={handleSaveForm} className="flex flex-col flex-1 min-h-0">
+              <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               {(scanClassification || lookingUpOnline) && !editingProduct && (
                 <div
                   className={`rounded-md border px-3.5 py-2.5 text-xs flex items-start gap-2.5 ${
@@ -1805,26 +1806,33 @@ export function InventoryView({
                 </div>
               </div>
 
-              {formError && (
-                <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md px-3 py-2">
-                  {formError}
-                </p>
-              )}
+              </div>
 
-              <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setIsFormOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
-                >
-                  Huỷ
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800"
-                >
-                  {editingProduct ? 'Lưu thay đổi' : 'Thêm vào kho'}
-                </button>
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 shrink-0 space-y-2.5">
+                {formError && (
+                  <p
+                    role="alert"
+                    className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2"
+                  >
+                    {formError}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsFormOpen(false)}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                  >
+                    Huỷ
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800"
+                  >
+                    {editingProduct ? 'Lưu thay đổi' : 'Thêm vào kho'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
