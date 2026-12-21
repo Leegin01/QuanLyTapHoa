@@ -67,6 +67,14 @@ import {
   initSystemEnvStore,
   saveAllSystemEnvVars,
 } from './server/systemEnv.ts';
+import {
+  claimAdminPassword,
+  getAdminAuthStatus,
+  initAdminAuthStore,
+  revokeAdminSessionToken,
+  verifyAdminPasswordAndCreateSession,
+  verifyAdminSessionToken,
+} from './server/adminAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -212,6 +220,18 @@ export async function startServer(options: StartServerOptions = {}) {
   initBankWebhookStore(dataDir);
   initPayOSStore(dataDir);
   initSystemEnvStore(dataDir);
+  initAdminAuthStore(dataDir);
+
+  const requireAdminEnvAuth: express.RequestHandler = (req, res, next) => {
+    if (!verifyAdminSessionToken(req.headers.authorization)) {
+      res.status(401).json({
+        ok: false,
+        message: 'Chỉ Admin mới được phép xem hoặc chỉnh sửa biến môi trường hệ thống.',
+      });
+      return;
+    }
+    next();
+  };
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -445,14 +465,53 @@ export async function startServer(options: StartServerOptions = {}) {
     });
   });
 
-  app.get('/api/system/env', (_req, res) => {
+  app.get('/api/system/env/auth-status', (_req, res) => {
+    res.json({
+      ok: true,
+      ...getAdminAuthStatus(),
+    });
+  });
+
+  app.post('/api/system/env/auth/setup', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const password = typeof body.password === 'string' ? body.password : '';
+      const result = claimAdminPassword(password);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error ? err.message : 'Không thể thiết lập mật khẩu Admin.',
+      });
+    }
+  });
+
+  app.post('/api/system/env/auth/login', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const password = typeof body.password === 'string' ? body.password : '';
+    const clientKey = req.ip || 'local';
+    const result = verifyAdminPasswordAndCreateSession(password, clientKey);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, message: result.message });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/system/env/auth/logout', (req, res) => {
+    revokeAdminSessionToken(req.headers.authorization);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/system/env', requireAdminEnvAuth, (_req, res) => {
     res.json({
       ok: true,
       vars: getAllSystemEnvVars(),
     });
   });
 
-  app.post('/api/system/env', (req, res) => {
+  app.post('/api/system/env', requireAdminEnvAuth, (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const vars = body.vars;
@@ -478,13 +537,14 @@ export async function startServer(options: StartServerOptions = {}) {
     }
   });
 
-  app.delete('/api/system/env/:key', (req, res) => {
+  app.delete('/api/system/env/:key', requireAdminEnvAuth, (req, res) => {
     try {
-      const updated = clearSingleSystemEnvVar(req.params.key);
+      const key = Array.isArray(req.params.key) ? req.params.key[0] : req.params.key;
+      const updated = clearSingleSystemEnvVar(key);
       res.json({
         ok: true,
         vars: updated,
-        message: `Đã xoá giá trị biến môi trường ${req.params.key} đã lưu trong hệ thống.`,
+        message: `Đã xoá giá trị biến môi trường ${key} đã lưu trong hệ thống.`,
       });
     } catch (err) {
       res.status(400).json({
@@ -985,12 +1045,45 @@ export async function startServer(options: StartServerOptions = {}) {
   }
 
   if (useStatic && fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    const normalizedAssetsDir = path.resolve(distDir, 'assets') + path.sep;
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const baseName = path.basename(filePath);
+          const resolved = path.resolve(filePath);
+          if (
+            baseName === 'index.html' ||
+            baseName === 'sw.js' ||
+            baseName === 'registerSW.js' ||
+            baseName === 'manifest.webmanifest' ||
+            /^workbox-.*\.js$/i.test(baseName)
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          } else if (resolved.startsWith(normalizedAssetsDir)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         next();
         return;
       }
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ ok: false, message: 'Không tìm thấy API.' });
+        return;
+      }
+      if (
+        req.path.startsWith('/assets/') ||
+        /\.(js|mjs|cjs|css|png|jpe?g|gif|svg|ico|webp|woff2?|json|webmanifest|map|wasm)$/i.test(
+          req.path
+        )
+      ) {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

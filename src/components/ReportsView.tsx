@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BarChart3,
   Clock,
@@ -55,6 +56,7 @@ import {
   getStoreBankAccounts,
 } from '../utils/vietqr';
 import { LocalStorageMetadata } from '../utils/windowsLocalStorage';
+import { computeOperationalAlerts } from '../utils/storeOperations';
 
 interface ReportsViewProps {
   products: Product[];
@@ -75,6 +77,10 @@ interface ReportsViewProps {
   onUnlinkWindowsFolder?: () => Promise<void>;
   onOpenWindowsDataFolder?: () => Promise<boolean>;
   onNavigateInventory?: (filter: 'all' | 'outOfStock' | 'lowStock' | 'expiring') => void;
+  onNavigateCredit?: () => void;
+  isAdmin?: boolean;
+  adminEnvToken?: string | null;
+  onAdminEnvTokenChange?: (token: string | null) => void;
 }
 
 const REPORT_PERIOD_OPTIONS: Array<{ id: ReportPeriod; label: string }> = [
@@ -115,6 +121,10 @@ export function ReportsView({
   onUnlinkWindowsFolder,
   onOpenWindowsDataFolder,
   onNavigateInventory,
+  onNavigateCredit,
+  isAdmin = false,
+  adminEnvToken = null,
+  onAdminEnvTokenChange,
 }: ReportsViewProps) {
   const [period, setPeriod] = useState<ReportPeriod>('all');
   const [topSortBy, setTopSortBy] = useState<'revenue' | 'quantity'>('revenue');
@@ -188,6 +198,15 @@ export function ReportsView({
 
   const inventoryValuation = useMemo(() => computeInventoryValuation(products), [products]);
 
+  const operationalAlerts = useMemo(
+    () =>
+      computeOperationalAlerts({
+        summary,
+        inventoryValuation,
+      }),
+    [summary, inventoryValuation]
+  );
+
   const alertProducts = useMemo(
     () =>
       products
@@ -219,7 +238,7 @@ export function ReportsView({
         label: 'Chuyển khoản',
         amount: summary.transferRevenue,
         pct: hasRevenue ? Math.round((summary.transferRevenue / total) * 1000) / 10 : 0,
-        barClass: 'bg-teal-700',
+        barClass: 'bg-blue-600',
       },
       {
         id: 'credit',
@@ -505,13 +524,13 @@ export function ReportsView({
     <div className="space-y-6">
       {/* Period Toolbar & Export */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md w-fit max-w-full">
+        <div className="grid grid-cols-5 sm:flex items-center gap-1 p-1 bg-slate-100 rounded-md w-full sm:w-fit max-w-full">
           {REPORT_PERIOD_OPTIONS.map((opt) => (
             <button
               key={opt.id}
               type="button"
               onClick={() => setPeriod(opt.id)}
-              className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              className={`px-1 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium rounded transition-colors whitespace-nowrap text-center ${
                 period === opt.id
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -522,7 +541,7 @@ export function ReportsView({
           ))}
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center justify-between sm:justify-end gap-3 flex-wrap">
           <span className="text-xs text-slate-500 font-mono-tabular">
             {summary.invoiceCount} đơn hợp lệ
             {summary.voidedCount > 0 ? ` · ${summary.voidedCount} đã huỷ` : ''}
@@ -539,10 +558,10 @@ export function ReportsView({
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5 sm:p-4">
           <p className="text-xs text-slate-500">Doanh thu trong kỳ</p>
-          <p className="font-mono-tabular text-xl font-bold text-slate-900 mt-1">
+          <p className="font-mono-tabular text-lg sm:text-xl font-bold text-slate-900 mt-1">
             {formatVND(summary.revenue)}
           </p>
           <div className="text-[11px] mt-1 font-mono-tabular flex items-center gap-1.5 flex-wrap">
@@ -564,14 +583,14 @@ export function ReportsView({
             <span className="text-slate-500">
               {summary.revenueDeltaPct !== null
                 ? 'so với kỳ trước'
-                : `Giảm giá: ${formatVND(summary.totalDiscount)}`}
+                : `Thực thu: ${formatVND(summary.cashRevenue + summary.transferRevenue)}`}
             </span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5 sm:p-4">
           <p className="text-xs text-slate-500">Giá trị đơn trung bình</p>
-          <p className="font-mono-tabular text-xl font-bold text-slate-900 mt-1">
+          <p className="font-mono-tabular text-lg sm:text-xl font-bold text-slate-900 mt-1">
             {formatVND(summary.avgOrderValue)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
@@ -579,20 +598,20 @@ export function ReportsView({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5 sm:p-4">
           <p className="text-xs text-slate-500">Lãi gộp &amp; Biên lãi</p>
-          <p className="font-mono-tabular text-xl font-bold text-teal-700 mt-1">
+          <p className="font-mono-tabular text-lg sm:text-xl font-bold text-teal-700 mt-1">
             {formatVND(summary.grossProfit)}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular whitespace-nowrap">
+          <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
             Biên: {summary.grossMarginPct}% · Vốn {formatVND(summary.totalCost)}
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5 sm:p-4">
           <p className="text-xs text-slate-500">Lợi nhuận ròng</p>
           <p
-            className={`font-mono-tabular text-xl font-bold mt-1 ${
+            className={`font-mono-tabular text-lg sm:text-xl font-bold mt-1 ${
               summary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
             }`}
           >
@@ -605,6 +624,45 @@ export function ReportsView({
           </p>
         </div>
       </div>
+
+      {/* Actionable Operational Alerts */}
+      {operationalAlerts.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Gợi ý vận hành cần chú ý ({operationalAlerts.length})</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {operationalAlerts.map((item) => (
+              <div
+                key={item.id}
+                className={`flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-xs ${
+                  item.tone === 'danger'
+                    ? 'bg-red-50/70 border-red-200 text-red-900'
+                    : item.tone === 'warning'
+                      ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                      : 'bg-blue-50/70 border-blue-200 text-blue-900'
+                }`}
+              >
+                <span className="leading-snug">{item.title}</span>
+                {item.action && item.actionLabel && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.action === 'credit') onNavigateCredit?.();
+                      else onNavigateInventory?.(item.action!);
+                    }}
+                    className="shrink-0 inline-flex items-center gap-1 font-semibold underline hover:opacity-80 whitespace-nowrap"
+                  >
+                    {item.actionLabel}
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Inventory Valuation Strip */}
       <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -1534,7 +1592,13 @@ export function ReportsView({
         </div>
       </div>
 
-      <SystemEnvPanel />
+      {isAdmin && onAdminEnvTokenChange && (
+        <SystemEnvPanel
+          isAdmin={isAdmin}
+          adminToken={adminEnvToken}
+          onAdminTokenChange={onAdminEnvTokenChange}
+        />
+      )}
     </div>
   );
 }

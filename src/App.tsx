@@ -166,6 +166,7 @@ export function App() {
   const [operatorModalOpen, setOperatorModalOpen] = useState(false);
   const [windowsModalOpen, setWindowsModalOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [adminEnvToken, setAdminEnvToken] = useState<string | null>(null);
   const [inventoryAlertSeed, setInventoryAlertSeed] = useState<{
     filter: 'all' | 'outOfStock' | 'lowStock' | 'expiring';
     seq: number;
@@ -335,12 +336,33 @@ export function App() {
     [store]
   );
 
+  const isAdmin = store.currentStaff.role === 'owner';
+  const adminEnvTokenRef = useRef<string | null>(adminEnvToken);
+  adminEnvTokenRef.current = adminEnvToken;
+
+  const revokeAdminEnvSession = useCallback((token: string | null) => {
+    if (!token) return;
+    void fetch('/api/system/env/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if ((!isAuthenticated || !isAdmin) && adminEnvToken) {
+      revokeAdminEnvSession(adminEnvToken);
+      setAdminEnvToken(null);
+    }
+  }, [isAuthenticated, isAdmin, adminEnvToken, revokeAdminEnvSession]);
+
   const handleLogout = useCallback(() => {
     try {
       sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
     } catch {
       // Ignore storage error
     }
+    revokeAdminEnvSession(adminEnvTokenRef.current);
+    setAdminEnvToken(null);
     setAuthenticatedStaffId(null);
     setMobileMenuOpen(false);
     setSelectedReceiptId(null);
@@ -351,7 +373,7 @@ export function App() {
     setOperatorModalOpen(false);
     setWindowsModalOpen(false);
     setExternalScanNotice('');
-  }, []);
+  }, [revokeAdminEnvSession]);
 
   const todaySummary = useMemo(() => {
     const todayStr = new Date().toDateString();
@@ -908,7 +930,7 @@ export function App() {
             {(store.hasPermission('pos') ||
               store.hasPermission('reports') ||
               store.hasPermission('cashbook')) && (
-              <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 font-mono-tabular pr-2 border-r border-slate-200">
+              <div className="hidden xl:flex items-center gap-2 text-xs text-slate-600 font-mono-tabular pr-3 mr-1 border-r border-slate-200">
                 <span>Hôm nay:</span>
                 <span className="font-semibold text-slate-900">{todaySummary.count} đơn</span>
                 <span aria-hidden="true">·</span>
@@ -1288,6 +1310,13 @@ export function App() {
                   setInventoryAlertSeed((prev) => ({ filter, seq: prev.seq + 1 }));
                   handleSelectView('inventory');
                 }}
+                onNavigateCredit={() => {
+                  if (!store.hasPermission('credit')) return;
+                  handleSelectView('credit');
+                }}
+                isAdmin={isAdmin}
+                adminEnvToken={adminEnvToken}
+                onAdminEnvTokenChange={setAdminEnvToken}
               />
             </Suspense>
           )}

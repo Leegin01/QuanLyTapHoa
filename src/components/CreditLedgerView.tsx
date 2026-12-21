@@ -1,7 +1,9 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Pencil,
   Plus,
@@ -33,6 +35,7 @@ import {
   getQrProviderMeta,
   getStoreBankAccounts,
 } from '../utils/vietqr';
+import { buildDebtReminderMessage } from '../utils/storeOperations';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface CreditLedgerViewProps {
@@ -105,6 +108,7 @@ export function CreditLedgerView({
   onOpenPayOSSetup,
 }: CreditLedgerViewProps) {
   const [search, setSearch] = useState('');
+  const [copiedCustomerId, setCopiedCustomerId] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<'all' | 'owing' | 'settled'>('all');
   const [sortBy, setSortBy] = useState<'balance_desc' | 'name_asc' | 'recent'>('balance_desc');
 
@@ -429,16 +433,18 @@ export function CreditLedgerView({
             {debtorsCount} / {customers.length} khách
           </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-4 flex items-center justify-between gap-3">
-          <div>
+        <div className="bg-white border border-slate-200 rounded-lg p-4 flex items-center justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
             <p className="text-xs text-slate-500">Sổ khách quen</p>
-            <p className="text-sm font-medium text-slate-900 mt-1">Quản lý &amp; thêm mới</p>
+            <p className="text-sm font-medium text-slate-900 mt-1 whitespace-nowrap">
+              {customers.length} khách đã lưu
+            </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+              className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               CSV
@@ -553,7 +559,38 @@ export function CreditLedgerView({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          {customer.balance > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const msg = buildDebtReminderMessage({
+                                  storeName: settings.storeName,
+                                  customerName: customer.name,
+                                  balance: customer.balance,
+                                  storePhone: settings.phone,
+                                  bankAccount: activePayAccount,
+                                });
+                                void navigator.clipboard?.writeText(msg).catch(() => {});
+                                setCopiedCustomerId(customer.id);
+                                window.setTimeout(
+                                  () =>
+                                    setCopiedCustomerId((prev) =>
+                                      prev === customer.id ? null : prev
+                                    ),
+                                  2000
+                                );
+                              }}
+                              title="Sao chép tin nhắn nhắc nợ (Zalo/SMS)"
+                              className="p-1.5 text-teal-700 hover:bg-teal-50 rounded transition-colors"
+                            >
+                              {copiedCustomerId === customer.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {

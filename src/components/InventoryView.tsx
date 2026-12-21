@@ -40,6 +40,7 @@ import {
   computeInventoryValuation,
   computeProductMarginPct,
 } from '../utils/analytics';
+import { computeReorderPlan } from '../utils/storeOperations';
 import {
   downloadCsv,
   formatCsvCodeCell,
@@ -349,6 +350,37 @@ export function InventoryView({
   }, [products, deferredSearch, categoryFilter, alertFilter, sortBy]);
 
   const valuation = useMemo(() => computeInventoryValuation(products), [products]);
+  const reorderPlan = useMemo(() => computeReorderPlan(products), [products]);
+
+  const handleExportReorderCsv = () => {
+    const headers = [
+      'Mã SKU',
+      'Tên sản phẩm',
+      'ĐVT',
+      'Tồn hiện tại',
+      'Tồn tối thiểu',
+      'Đề xuất nhập',
+      'Giá nhập (đ)',
+      'Ước tính vốn (đ)',
+      'Mức ưu tiên',
+    ];
+    const rows = reorderPlan.items.map((item) => [
+      formatCsvCodeCell(item.sku),
+      item.name,
+      item.unit,
+      item.currentStock,
+      item.minStock,
+      item.suggestedQty,
+      item.unitCost,
+      item.estimatedCost,
+      item.urgency === 'out' ? 'Hết hàng - Gấp' : 'Sắp hết',
+    ]);
+    downloadCsv(
+      `de-xuat-nhap-hang-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      rows
+    );
+  };
 
   const summary = useMemo(
     () => ({
@@ -1230,25 +1262,59 @@ export function InventoryView({
             </div>
           </div>
 
+          {reorderPlan.items.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2 text-xs text-amber-950 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">
+                    Gợi ý nhập bổ sung: {reorderPlan.items.length} mặt hàng ({reorderPlan.outOfStockCount} hết hàng, {reorderPlan.lowStockCount} sắp hết)
+                  </p>
+                  <p className="text-amber-800 mt-0.5 font-mono-tabular">
+                    Đề xuất nhập {reorderPlan.totalUnitsToOrder} đơn vị · Ước tính vốn cần chuẩn bị:{' '}
+                    <span className="font-semibold">{formatVND(reorderPlan.totalEstimatedCost)}</span>
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setAlertFilter(reorderPlan.outOfStockCount > 0 ? 'outOfStock' : 'lowStock')}
+                  className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 rounded-md hover:bg-amber-100 transition-colors whitespace-nowrap"
+                >
+                  Lọc hàng cần nhập
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportReorderCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 rounded-md hover:bg-amber-800 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Xuất phiếu gợi ý nhập
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Product Table */}
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="overflow-x-auto overflow-y-auto max-h-[48vh]">
-              <table className="w-full min-w-[960px] text-left border-collapse">
+            <div className="overflow-x-auto overflow-y-auto max-h-[54vh]">
+              <table className="w-full min-w-[920px] text-left border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
-                  <tr className="text-xs font-medium text-slate-600">
-                    <th className="py-2.5 px-4">Mã SKU</th>
-                    <th className="py-2.5 px-4">Tên sản phẩm</th>
-                    <th className="py-2.5 px-4">Danh mục</th>
-                    <th className="py-2.5 px-4">ĐVT / Quy đổi</th>
-                    <th className="py-2.5 px-4 text-right">Giá nhập</th>
-                    <th className="py-2.5 px-4 text-right">Giá bán</th>
-                    <th className="py-2.5 px-4 text-right">Tồn kho</th>
-                    <th className="py-2.5 px-4">Hạn sử dụng</th>
-                    <th className="py-2.5 px-4">Trạng thái</th>
-                    <th className="py-2.5 px-4 text-right">Thao tác</th>
+                  <tr className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                    <th className="py-2.5 px-2">Mã SKU</th>
+                    <th className="py-2.5 px-2 min-w-[160px]">Tên sản phẩm</th>
+                    <th className="py-2.5 px-2">Danh mục</th>
+                    <th className="py-2.5 px-2">ĐVT</th>
+                    <th className="py-2.5 px-2 text-right">Giá nhập</th>
+                    <th className="py-2.5 px-2 text-right">Giá bán</th>
+                    <th className="py-2.5 px-2 text-right">Tồn</th>
+                    <th className="py-2.5 px-2">HSD</th>
+                    <th className="py-2.5 px-2">Trạng thái</th>
+                    <th className="py-2.5 px-2 text-right">Thao tác</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
+                <tbody className="divide-y divide-slate-100 text-xs sm:text-[13px]">
                   {filteredProducts.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="py-10 text-center text-slate-500 text-sm">
@@ -1263,52 +1329,52 @@ export function InventoryView({
 
                       return (
                         <tr key={product.id} className="hover:bg-slate-50/70 transition-colors">
-                          <td className="py-2.5 px-4 font-mono-tabular text-xs text-slate-500 whitespace-nowrap">
+                          <td className="py-2.5 px-2 font-mono-tabular text-[11px] text-slate-500 whitespace-nowrap">
                             <div>{product.sku}</div>
                             {product.packSku && (
-                              <div className="text-[11px] text-teal-700">
+                              <div className="text-[10px] text-teal-700">
                                 {product.packUnit || 'Thùng'}: {product.packSku}
                               </div>
                             )}
                           </td>
-                          <td className="py-2.5 px-4">
-                            <p className="font-medium text-slate-900">{product.name}</p>
+                          <td className="py-2.5 px-2 min-w-[160px]">
+                            <p className="font-medium text-slate-900 leading-snug">{product.name}</p>
                             {product.wholesaleMinQty && product.wholesalePrice && (
-                              <p className="text-[11px] text-slate-500 font-mono-tabular">
+                              <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5 whitespace-nowrap">
                                 Sỉ &ge;{product.wholesaleMinQty} {product.unit}:{' '}
                                 {formatVND(product.wholesalePrice)}
                               </p>
                             )}
                           </td>
-                          <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-xs text-slate-600 whitespace-nowrap">
                             {product.category}
                           </td>
-                          <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-xs text-slate-600 whitespace-nowrap">
                             <span>{product.unit}</span>
                             {product.packUnit && product.packSize && (
-                              <p className="text-[11px] text-teal-700 font-mono-tabular">
+                              <p className="text-[10px] text-teal-700 font-mono-tabular">
                                 1 {product.packUnit} = {product.packSize} {product.unit}
                               </p>
                             )}
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
                             {formatVND(product.costPrice)}
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono-tabular whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-right font-mono-tabular whitespace-nowrap">
                             <p className="font-semibold text-slate-900">
                               {formatVND(product.sellPrice)}
                             </p>
-                            <p className="text-[11px] text-emerald-700">
+                            <p className="text-[10px] text-emerald-700">
                               Lãi {computeProductMarginPct(product.costPrice, product.sellPrice)}%
                               {product.packPrice && product.packUnit
                                 ? ` · ${formatVND(product.packPrice)}/${product.packUnit}`
                                 : ''}
                             </p>
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono-tabular font-semibold text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-right font-mono-tabular font-semibold text-slate-900 whitespace-nowrap">
                             {product.stock}
                           </td>
-                          <td className="py-2.5 px-4 font-mono-tabular text-xs whitespace-nowrap">
+                          <td className="py-2.5 px-2 font-mono-tabular text-xs whitespace-nowrap">
                             <span
                               className={
                                 expiry.tone === 'danger'
@@ -1321,7 +1387,7 @@ export function InventoryView({
                               {expiry.label}
                             </span>
                           </td>
-                          <td className="py-2.5 px-4 whitespace-nowrap">
+                          <td className="py-2.5 px-2 whitespace-nowrap">
                             <span
                               className={`text-xs font-medium ${
                                 status.tone === 'danger'
@@ -1334,7 +1400,7 @@ export function InventoryView({
                               {status.label}
                             </span>
                           </td>
-                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-right whitespace-nowrap">
                             {isConfirmingDel ? (
                               <div className="inline-flex items-center gap-1">
                                 <button
@@ -1356,7 +1422,7 @@ export function InventoryView({
                                 </button>
                               </div>
                             ) : (
-                              <div className="inline-flex items-center gap-1">
+                              <div className="inline-flex items-center gap-0.5">
                                 <button
                                   type="button"
                                   onClick={() => openRestockModal(product)}

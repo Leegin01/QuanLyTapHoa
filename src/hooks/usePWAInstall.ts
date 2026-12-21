@@ -29,11 +29,25 @@ export function usePWAInstall() {
     const isElectronApp = Boolean(
       (window as unknown as { desktopRuntime?: { isElectron?: boolean } }).desktopRuntime?.isElectron
     );
-    if (isElectronApp) {
+    const isEmbeddedIframe = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+    const isDevPreviewHost = /(^|\.)ais-dev-/i.test(window.location.hostname);
+    if (isElectronApp || isEmbeddedIframe || isDevPreviewHost) {
       if ('serviceWorker' in navigator) {
         void navigator.serviceWorker
           .getRegistrations()
           .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => {});
+      }
+      if ((isEmbeddedIframe || isDevPreviewHost) && 'caches' in window) {
+        void window.caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k))))
           .catch(() => {});
       }
       return;

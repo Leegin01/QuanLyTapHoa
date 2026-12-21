@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   RefreshCw,
   Save,
   Search,
@@ -34,13 +35,33 @@ const GROUP_FILTERS: Array<{ id: 'all' | SystemEnvGroupId; label: string }> = [
   { id: 'github', label: 'GitHub & Cập nhật' },
 ];
 
-export function SystemEnvPanel() {
+interface SystemEnvPanelProps {
+  isAdmin: boolean;
+  adminToken: string | null;
+  onAdminTokenChange: (token: string | null) => void;
+}
+
+type AdminAuthMode = 'env' | 'claimed' | 'unclaimed';
+
+export function SystemEnvPanel({
+  isAdmin,
+  adminToken,
+  onAdminTokenChange,
+}: SystemEnvPanelProps) {
+  const [authMode, setAuthMode] = useState<AdminAuthMode | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
   const [fields, setFields] = useState<SystemEnvFieldStatus[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [groupFilter, setGroupFilter] = useState<'all' | SystemEnvGroupId>('all');
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clearingKey, setClearingKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; message: string } | null>(null);
@@ -54,10 +75,37 @@ export function SystemEnvPanel() {
     setDrafts(nextDrafts);
   }, []);
 
+  const loadAuthStatus = useCallback(async () => {
+    if (!isAdmin) return;
+    setAuthLoading(true);
+    setAuthError('');
+    try {
+      const res = await fetch('/api/system/env/auth-status');
+      const data = (await res.json()) as { ok?: boolean; mode?: AdminAuthMode };
+      if (res.ok && data.ok && data.mode) {
+        setAuthMode(data.mode);
+      } else {
+        setAuthError('Không thể kiểm tra trạng thái xác thực Admin.');
+      }
+    } catch {
+      setAuthError('Không thể kết nối máy chủ nội bộ.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [isAdmin]);
+
   const loadEnvVars = useCallback(async () => {
+    if (!isAdmin || !adminToken) return;
     setLoading(true);
     try {
-      const res = await fetch('/api/system/env');
+      const res = await fetch('/api/system/env', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.status === 401) {
+        onAdminTokenChange(null);
+        setAuthError('Phiên xác thực Admin đã hết hạn. Vui lòng nhập lại mật khẩu.');
+        return;
+      }
       const data = (await res.json()) as {
         ok?: boolean;
         vars?: SystemEnvFieldStatus[];
@@ -79,11 +127,78 @@ export function SystemEnvPanel() {
     } finally {
       setLoading(false);
     }
-  }, [syncFromFields]);
+  }, [isAdmin, adminToken, onAdminTokenChange, syncFromFields]);
 
   useEffect(() => {
-    void loadEnvVars();
-  }, [loadEnvVars]);
+    if (!isAdmin) return;
+    if (!adminToken) {
+      void loadAuthStatus();
+    } else {
+      void loadEnvVars();
+    }
+  }, [isAdmin, adminToken, loadAuthStatus, loadEnvVars]);
+
+  const handleAdminAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (!passwordInput) {
+      setAuthError('Vui lòng nhập mật khẩu Admin.');
+      return;
+    }
+    if (authMode === 'unclaimed') {
+      if (passwordInput.length < 6) {
+        setAuthError('Mật khẩu Admin phải có ít nhất 6 ký tự.');
+        return;
+      }
+      if (passwordInput !== confirmPasswordInput) {
+        setAuthError('Mật khẩu xác nhận không khớp.');
+        return;
+      }
+    }
+
+    setAuthSubmitting(true);
+    try {
+      const endpoint =
+        authMode === 'unclaimed' ? '/api/system/env/auth/setup' : '/api/system/env/auth/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        token?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.ok || !data.token) {
+        setAuthError(data.message || 'Không thể xác thực quyền Admin.');
+        return;
+      }
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+      setAuthMode((prev) => (prev === 'unclaimed' ? 'claimed' : prev));
+      setNotice(null);
+      onAdminTokenChange(data.token);
+    } catch {
+      setAuthError('Lỗi kết nối máy chủ khi xác thực Admin.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLock = async () => {
+    if (adminToken) {
+      await fetch('/api/system/env/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).catch(() => {});
+    }
+    setFields([]);
+    setDrafts({});
+    setRevealed({});
+    setNotice(null);
+    onAdminTokenChange(null);
+  };
 
   const configuredCount = useMemo(
     () => fields.filter((f) => f.configured).length,
@@ -118,9 +233,17 @@ export function SystemEnvPanel() {
       }
       const res = await fetch('/api/system/env', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(adminToken ? { Authorization: `Bearer ${adminToken}` } : {}),
+        },
         body: JSON.stringify({ vars: payloadVars }),
       });
+      if (res.status === 401) {
+        onAdminTokenChange(null);
+        setAuthError('Phiên xác thực Admin đã hết hạn. Vui lòng nhập lại mật khẩu.');
+        return;
+      }
       const data = (await res.json()) as {
         ok?: boolean;
         vars?: SystemEnvFieldStatus[];
@@ -154,7 +277,13 @@ export function SystemEnvPanel() {
     try {
       const res = await fetch(`/api/system/env/${encodeURIComponent(key)}`, {
         method: 'DELETE',
+        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
       });
+      if (res.status === 401) {
+        onAdminTokenChange(null);
+        setAuthError('Phiên xác thực Admin đã hết hạn. Vui lòng nhập lại mật khẩu.');
+        return;
+      }
       const data = (await res.json()) as {
         ok?: boolean;
         vars?: SystemEnvFieldStatus[];
@@ -182,6 +311,104 @@ export function SystemEnvPanel() {
     }
   };
 
+  if (!isAdmin) {
+    return null;
+  }
+
+  if (!adminToken) {
+    return (
+      <section
+        aria-labelledby="system-env-heading"
+        className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+      >
+        <div className="border-b border-slate-200 pb-3">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-teal-700 shrink-0" />
+            <h2 id="system-env-heading" className="text-sm font-semibold text-slate-900">
+              Cấu hình Biến môi trường hệ thống (Environment Variables)
+            </h2>
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {authMode === 'unclaimed'
+              ? 'Chỉ tài khoản Admin (Chủ cửa hàng) được quyền xem và chỉnh sửa. Hãy tạo mật khẩu Admin riêng để khoá bảo vệ các khoá API trên máy chủ.'
+              : 'Chỉ Admin mới được phép xem và chỉnh sửa. Nhập mật khẩu Admin để mở khoá cấu hình biến môi trường.'}
+          </p>
+        </div>
+
+        {authLoading ? (
+          <p className="text-xs text-slate-500 py-4">Đang kiểm tra trạng thái bảo mật Admin...</p>
+        ) : (
+          <form onSubmit={(e) => void handleAdminAuthSubmit(e)} className="max-w-md space-y-3">
+            <div>
+              <label
+                htmlFor="admin-env-password"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                {authMode === 'unclaimed'
+                  ? 'Tạo mật khẩu Admin (tối thiểu 6 ký tự)'
+                  : 'Mật khẩu Admin'}
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-env-password"
+                  type={showPassword ? 'text' : 'password'}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  autoComplete={authMode === 'unclaimed' ? 'new-password' : 'current-password'}
+                  placeholder="Nhập mật khẩu Admin..."
+                  className="w-full pl-3 pr-9 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            {authMode === 'unclaimed' && (
+              <div>
+                <label
+                  htmlFor="admin-env-password-confirm"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Nhập lại mật khẩu Admin
+                </label>
+                <input
+                  id="admin-env-password-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  value={confirmPasswordInput}
+                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="Xác nhận mật khẩu Admin..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+            )}
+
+            {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
+
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              {authSubmitting
+                ? 'Đang xác thực...'
+                : authMode === 'unclaimed'
+                  ? 'Thiết lập mật khẩu Admin & Mở khoá'
+                  : 'Mở khoá cấu hình biến môi trường'}
+            </button>
+          </form>
+        )}
+      </section>
+    );
+  }
+
   return (
     <section
       aria-labelledby="system-env-heading"
@@ -196,8 +423,7 @@ export function SystemEnvPanel() {
             </h2>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Nhập trực tiếp các khoá API (Hoá đơn điện tử, PayOS, Ngân hàng, Loa Wi-Fi, GitHub) ngay
-            trong hệ thống, áp dụng tức thì và lưu cục bộ trên máy.
+            Chỉ hiển thị với Admin (Chủ cửa hàng). Dữ liệu áp dụng tức thì và lưu cục bộ trên máy.
           </p>
         </div>
 
@@ -205,6 +431,14 @@ export function SystemEnvPanel() {
           <span className="text-xs font-mono-tabular text-slate-600 bg-slate-100 px-2.5 py-1 rounded">
             Đã cấu hình: {configuredCount}/{fields.length}
           </span>
+          <button
+            type="button"
+            onClick={() => void handleLock()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Khoá lại
+          </button>
           <button
             type="button"
             onClick={() => void loadEnvVars()}

@@ -14,7 +14,6 @@ import {
   ShoppingBag,
   Trash2,
   UserPlus,
-  Volume2,
   X,
 } from 'lucide-react';
 import { resolveCartLinePricing } from '../hooks/useStoreState';
@@ -33,6 +32,7 @@ import {
 } from '../types/store';
 import { findMatchingBankPayment } from '../utils/bankPaymentMatch';
 import { formatVND, getExpiryStatus, getStockStatus } from '../utils/format';
+import { computeSmartCashSuggestions } from '../utils/storeOperations';
 import { findProductMatchByScannedCode, normalizeScannedCode } from '../utils/barcode';
 import { createScannerBurstTracker } from '../utils/scannerBurst';
 import { buildQrForBankAccount, getPrimaryBankAccount, getQrProviderMeta, getStoreBankAccounts } from '../utils/vietqr';
@@ -138,7 +138,6 @@ export function PosView({
   onReceiptCreated,
   onOpenCameraScanner,
   onOpenHardwareModal,
-  onPrintTransferQr,
   onOpenBankSettings,
   onToggleAutoEInvoice,
   onOpenEInvoiceSettings,
@@ -151,7 +150,6 @@ export function PosView({
   consumedBankEventIds = [],
   onConsumeBankEvent,
   hasAnnouncedBankEvent,
-  onAnnounceTransferAmount,
   recentBankPayments = [],
   modalOpen = false,
   hideCameraScanner = false,
@@ -765,7 +763,7 @@ export function PosView({
     setQuickCustomerOpen(false);
   };
 
-  const quickCashValues = [50000, 100000, 200000, 500000];
+  const quickCashValues = computeSmartCashSuggestions(totalAmount);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -803,8 +801,8 @@ export function PosView({
         )}
 
         <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-            <div className="relative flex-1">
+          <div className="flex flex-col 2xl:flex-row 2xl:items-center gap-2.5">
+            <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={searchInputRef}
@@ -812,7 +810,7 @@ export function PosView({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder="Quét mã vạch hoặc tìm tên hàng (F2 tìm nhanh · Enter thêm)..."
+                placeholder="Quét mã vạch hoặc tìm tên hàng (F2 tìm · Enter thêm)..."
                 className="w-full pl-9 pr-14 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
               />
               {search ? (
@@ -1068,51 +1066,54 @@ export function PosView({
       </div>
 
       {/* Right: Retail Invoice Panel */}
-      <div className="lg:col-span-4 bg-white border border-slate-200 rounded-lg p-5 space-y-4 lg:sticky lg:top-20">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-          <div className="flex items-center gap-2">
-            <ShoppingBag className="w-4 h-4 text-teal-700" />
-            <h2 className="text-base font-semibold text-slate-900">Đơn hàng bán lẻ</h2>
-          </div>
-          {cartLines.length > 0 && (
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleParkOrder}
-                className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800 transition-colors"
-                title="Giữ đơn tạm thời (F8)"
-              >
-                <PauseCircle className="w-3.5 h-3.5" />
-                Giữ đơn
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onClearCart();
-                  setPayosQr(null);
-                  setPayosError('');
-                  setErrorMsg('');
-                }}
-                className="text-xs font-medium text-slate-500 hover:text-red-600 transition-colors"
-              >
-                Xoá giỏ
-              </button>
+      <div className="lg:col-span-4 bg-white border border-slate-200 rounded-lg p-4 flex flex-col gap-2.5 overflow-hidden lg:sticky lg:top-0 lg:h-[calc(100vh-6.5rem)]">
+        <div className="shrink-0 space-y-2 border-b border-slate-200 pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShoppingBag className="w-4 h-4 text-teal-700 shrink-0" />
+              <h2 className="text-base font-semibold text-slate-900 truncate">Đơn hàng bán lẻ</h2>
             </div>
-          )}
-        </div>
-        <p className="text-[11px] text-slate-500 font-mono-tabular -mt-2">
-          Phím tắt: F2 tìm · F8 giữ đơn · F9 thanh toán · Ctrl+K nhanh
-        </p>
-
-        {cartLines.length === 0 ? (
-          <div className="py-10 text-center border-b border-slate-200">
-            <p className="text-sm font-medium text-slate-700">Chưa có sản phẩm nào</p>
-            <p className="text-xs text-slate-500 mt-1">
-              Nhấn vào sản phẩm bên trái, quét mã vạch (F2) hoặc thêm món ngoài danh mục.
-            </p>
+            {cartLines.length > 0 && (
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleParkOrder}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800 transition-colors"
+                  title="Giữ đơn tạm thời (F8)"
+                >
+                  <PauseCircle className="w-3.5 h-3.5" />
+                  Giữ đơn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearCart();
+                    setPayosQr(null);
+                    setPayosError('');
+                    setErrorMsg('');
+                  }}
+                  className="text-xs font-medium text-slate-500 hover:text-red-600 transition-colors"
+                >
+                  Xoá giỏ
+                </button>
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto pr-1">
+          <p className="text-[11px] text-slate-500 font-mono-tabular">
+            F2 tìm · F8 giữ đơn · F9 thanh toán · Ctrl+K nhanh
+          </p>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3">
+          {cartLines.length === 0 ? (
+            <div className="py-6 text-center border-b border-slate-200">
+              <p className="text-sm font-medium text-slate-700">Chưa có sản phẩm nào</p>
+              <p className="text-xs text-slate-500 mt-1">
+                Nhấn sản phẩm bên trái, quét mã vạch (F2) hoặc thêm món ngoài danh mục.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 border-b border-slate-200 pb-1">
             {cartLines.map(({ item, product, pricing, displayName, lineTotal }) => {
               const mode = item.unitMode ?? 'unit';
               const hasPack =
@@ -1562,62 +1563,26 @@ export function PosView({
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  {activeTransferAccount && (
-                    <button
-                      type="button"
-                      disabled={totalAmount <= 0}
-                      onClick={() =>
-                        onPrintTransferQr({
-                          amount: totalAmount,
-                          reference: draftRef,
-                          accountId: activeTransferAccount.id,
+                {payosQr && !matchedBankPayment && onCheckPayOSStatus && (
+                  <button
+                    type="button"
+                    disabled={checkingPayos}
+                    onClick={() => {
+                      setCheckingPayos(true);
+                      void onCheckPayOSStatus(payosQr.orderCode)
+                        .then((res) => {
+                          if (res.ok && !res.paid) {
+                            showScanNotice('Chưa ghi nhận giao dịch mới trên PayOS.', 2200);
+                          }
                         })
-                      }
-                      className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      In phiếu QR ({formatVND(totalAmount)})
-                    </button>
-                  )}
-                  {payosQr && !matchedBankPayment && onCheckPayOSStatus && (
-                    <button
-                      type="button"
-                      disabled={checkingPayos}
-                      onClick={() => {
-                        setCheckingPayos(true);
-                        void onCheckPayOSStatus(payosQr.orderCode)
-                          .then((res) => {
-                            if (res.ok && !res.paid) {
-                              showScanNotice('Chưa ghi nhận giao dịch mới trên PayOS.', 2200);
-                            }
-                          })
-                          .finally(() => setCheckingPayos(false));
-                      }}
-                      className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50 transition-colors"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${checkingPayos ? 'animate-spin' : ''}`} />
-                      {checkingPayos ? 'Đang kiểm tra...' : 'Kiểm tra tiền về'}
-                    </button>
-                  )}
-                  {onAnnounceTransferAmount && !systemSpeakerAutoMuted && (
-                    <button
-                      type="button"
-                      disabled={totalAmount <= 0}
-                      onClick={() =>
-                        onAnnounceTransferAmount({
-                          amount: totalAmount,
-                          reference: payosQr ? String(payosQr.orderCode) : draftRef,
-                        })
-                      }
-                      title="Đọc loa thông báo nhận tiền ngay"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed transition-colors shrink-0"
-                    >
-                      <Volume2 className="w-3.5 h-3.5 text-teal-700" />
-                      Đọc loa
-                    </button>
-                  )}
-                </div>
+                        .finally(() => setCheckingPayos(false));
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingPayos ? 'animate-spin' : ''}`} />
+                    {checkingPayos ? 'Đang kiểm tra...' : 'Kiểm tra tiền về'}
+                  </button>
+                )}
                 {(onOpenBankSettings || onOpenPayOSSetup) && (
                   <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 pt-0.5 flex-wrap">
                     <span>
@@ -1843,9 +1808,10 @@ export function PosView({
               </div>
             )}
           </div>
+          </div>
         </div>
 
-        <div className="border-t border-slate-200 pt-3 space-y-2">
+        <div className="shrink-0 border-t border-slate-200 pt-3 space-y-2 bg-white">
           {parsedDiscount > 0 && (
             <div className="flex items-center justify-between text-xs text-slate-600">
               <span>

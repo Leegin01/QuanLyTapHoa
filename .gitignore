@@ -12,4 +12,6 @@ release/
 *.tmp
 .einvoice-credentials.json
 .hardware-secrets.json
+.system-env.json
+.admin-env-auth.json
 .DS_Store
