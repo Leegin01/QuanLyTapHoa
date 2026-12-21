@@ -41,7 +41,7 @@ export interface SystemEnvFieldStatus {
 }
 
 const SYSTEM_ENV_FILENAME = '.system-env.json';
-const MANAGED_SYSTEM_KEYS = ['GITHUB_REPO', 'GITHUB_TOKEN'] as const;
+const MANAGED_SYSTEM_KEYS = ['GITHUB_REPO', 'GITHUB_TOKEN', 'UPDATE_FEED_URL'] as const;
 type ManagedSystemKey = (typeof MANAGED_SYSTEM_KEYS)[number];
 
 let systemEnvPath = '';
@@ -151,6 +151,22 @@ export function getAllSystemEnvVars(): SystemEnvFieldStatus[] {
     source: !githubTokenVal ? 'none' : savedSystemVars.GITHUB_TOKEN ? 'ui' : 'env',
     value: '',
     maskedPreview: githubTokenVal ? maskEnvPreview(githubTokenVal) : '',
+  });
+
+  const updateFeedUrlVal = process.env.UPDATE_FEED_URL?.trim() || '';
+  fields.push({
+    key: 'UPDATE_FEED_URL',
+    group: 'github',
+    groupLabel: 'Cập nhật hệ thống & GitHub',
+    label: 'Server cập nhật Windows .exe riêng (UPDATE_FEED_URL — tuỳ chọn)',
+    type: 'url',
+    isSecret: false,
+    placeholder: 'https://updates.tenmien.vn/win',
+    help: 'Địa chỉ HTTPS chứa tệp latest.yml và bộ cài .exe (Cloudflare R2, S3 hoặc VPS riêng).',
+    configured: Boolean(updateFeedUrlVal),
+    source: !updateFeedUrlVal ? 'none' : savedSystemVars.UPDATE_FEED_URL ? 'ui' : 'env',
+    value: updateFeedUrlVal,
+    maskedPreview: '',
   });
 
   // 2. PayOS + Bank Webhook + Payment Speaker vars

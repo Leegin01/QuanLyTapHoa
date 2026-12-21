@@ -458,10 +458,13 @@ export async function startServer(options: StartServerOptions = {}) {
   });
 
   app.get('/api/system/github-status', (_req, res) => {
+    const updateFeedUrl = process.env.UPDATE_FEED_URL?.trim() || '';
     res.json({
       hasToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
       configuredRepo: process.env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO,
       defaultRepo: DEFAULT_GITHUB_REPO,
+      hasUpdateFeedUrl: Boolean(updateFeedUrl),
+      updateFeedUrl,
     });
   });
 

@@ -1,3 +1,11 @@
+param(
+  [switch]$PublishToGitHub,
+  [string]$Repo = "",
+  [string]$Tag = "",
+  [string]$Notes = "",
+  [switch]$NoPause
+)
+
 $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -182,21 +190,40 @@ try {
     Write-Host "           File .exe da duoc dong goi xong va van chay binh thuong." -ForegroundColor Yellow
   }
 
-  $ChecksumFile = Join-Path $ReleasePath "SHA256SUMS.txt"
-  if (Test-Path $ChecksumFile) { Remove-Item $ChecksumFile -Force }
-  Get-ChildItem -Path $ReleasePath -Filter "*.exe" -File | ForEach-Object {
-    $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-    "$hash  $($_.Name)" | Out-File -FilePath $ChecksumFile -Append -Encoding utf8
+  Write-Host "`nDang cap nhat latest.yml (SHA-512) & SHA256SUMS.txt sau khi ky so..."
+  node (Join-Path $RootDir "scripts\publish-github-release.mjs") --checksums-only --dir $ReleasePath
+  if ($LASTEXITCODE -ne 0) {
+    $ChecksumFile = Join-Path $ReleasePath "SHA256SUMS.txt"
+    if (Test-Path $ChecksumFile) { Remove-Item $ChecksumFile -Force }
+    Get-ChildItem -Path $ReleasePath -Filter "*.exe" -File | Sort-Object Name | ForEach-Object {
+      $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+      "$hash  $($_.Name)" | Out-File -FilePath $ChecksumFile -Append -Encoding utf8
+    }
   }
 
   Write-Host "`nHOAN TAT! Da xuat toan bo file .exe tai: $ReleasePath" -ForegroundColor Green
   Get-ChildItem -Path $ReleasePath -Filter "*.exe" -File | Select-Object Name, Length
-  if (Test-Path $ReleasePath) {
+
+  if ($PublishToGitHub) {
+    Write-Host "`nDang day file .exe, latest.yml & SHA256SUMS.txt len GitHub Release..." -ForegroundColor Cyan
+    $pubArgs = @((Join-Path $RootDir "scripts\publish-github-release.mjs"), "--dir", $ReleasePath)
+    if ($Repo) { $pubArgs += @("--repo", $Repo) }
+    if ($Tag) { $pubArgs += @("--tag", $Tag) }
+    if ($Notes) { $pubArgs += @("--notes", $Notes) }
+    node @pubArgs
+    if ($LASTEXITCODE -ne 0) {
+      throw "Day file .exe len GitHub Release that bai (ma loi $LASTEXITCODE)."
+    }
+  }
+
+  if (-not $NoPause -and (Test-Path $ReleasePath)) {
     Start-Process explorer.exe $ReleasePath
   }
 } catch {
   Write-Host "`n[LOI] $($_.Exception.Message)" -ForegroundColor Red
-  Read-Host "Nhan Enter de dong"
+  if (-not $NoPause) {
+    Read-Host "Nhan Enter de dong"
+  }
   exit 1
 } finally {
   $env:CSC_LINK = $PrevCscLink

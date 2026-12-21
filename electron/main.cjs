@@ -1,11 +1,13 @@
-const { app, BrowserWindow, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { createDesktopUpdater } = require('./updater.cjs');
 
 let mainWindow = null;
 let serverHandle = null;
 let serverOrigin = '';
+let desktopUpdater = null;
 
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
@@ -244,9 +246,18 @@ function closeEmbeddedServer() {
 app.whenReady().then(async () => {
   try {
     registerLocalStoreIpc();
+    desktopUpdater = createDesktopUpdater({
+      app,
+      shell,
+      safeStorage,
+      getMainWindow: () => mainWindow,
+      getLocalStorePaths,
+    });
+    desktopUpdater.registerIpc(ipcMain);
     const appUrl = await bootEmbeddedServer();
     configureCounterHardwarePermissions();
     createWindow(appUrl);
+    desktopUpdater.scheduleAutoChecks();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     dialog.showErrorBox('Không thể khởi động Quản Lý Tạp Hoá', msg);
@@ -261,6 +272,7 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', () => {
+  if (desktopUpdater) desktopUpdater.stopAutoChecks();
   closeEmbeddedServer();
 });
 

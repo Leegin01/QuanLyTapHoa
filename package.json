@@ -12,6 +12,8 @@
     "build": "vite build",
     "build:server": "node scripts/ensure-build-icons.mjs && node scripts/build-server-bundle.mjs",
     "build:exe": "npm run build && npm run build:server && electron-builder --config electron-builder.yml --win",
+    "publish:exe": "node scripts/publish-github-release.mjs",
+    "release:exe": "npm run build:exe && node scripts/publish-github-release.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit"
   },

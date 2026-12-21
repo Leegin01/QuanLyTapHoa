@@ -27,6 +27,11 @@ win:
     - target: portable
       arch:
         - x64
+publish:
+  - provider: github
+    owner: Leegin01
+    repo: QuanLyTapHoa
+    releaseType: release
 nsis:
   oneClick: false
   perMachine: false
@@ -38,5 +43,7 @@ nsis:
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico
   unicode: true
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
 portable:
   artifactName: "${productName}-Portable-${version}-${arch}.${ext}"

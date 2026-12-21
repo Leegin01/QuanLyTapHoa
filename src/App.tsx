@@ -33,6 +33,7 @@ import { PosView } from './components/PosView';
 import { ReceiptModal } from './components/ReceiptModal';
 import { TransferQrModal } from './components/TransferQrModal';
 import { OfflineIndicator } from './components/WindowsUpdateModal';
+import type { DesktopUpdaterState } from './vite-env';
 import { playScanBeepSound, useHardwareDevices } from './hooks/useHardwareDevices';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { useStoreState } from './hooks/useStoreState';
@@ -165,6 +166,7 @@ export function App() {
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [operatorModalOpen, setOperatorModalOpen] = useState(false);
   const [windowsModalOpen, setWindowsModalOpen] = useState(false);
+  const [exeUpdaterState, setExeUpdaterState] = useState<DesktopUpdaterState | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [adminEnvToken, setAdminEnvToken] = useState<string | null>(null);
   const [inventoryAlertSeed, setInventoryAlertSeed] = useState<{
@@ -354,6 +356,27 @@ export function App() {
       setAdminEnvToken(null);
     }
   }, [isAuthenticated, isAdmin, adminEnvToken, revokeAdminEnvSession]);
+
+  useEffect(() => {
+    const updater = typeof window !== 'undefined' ? window.desktopRuntime?.updater : undefined;
+    if (!updater) return;
+    let cancelled = false;
+    void updater
+      .getState()
+      .then((initial) => {
+        if (!cancelled) setExeUpdaterState(initial);
+      })
+      .catch(() => {
+        // ignore startup state errors
+      });
+    const unsubscribe = updater.onStateChange((next) => {
+      if (!cancelled) setExeUpdaterState(next);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   const handleLogout = useCallback(() => {
     try {
@@ -1317,6 +1340,11 @@ export function App() {
                 isAdmin={isAdmin}
                 adminEnvToken={adminEnvToken}
                 onAdminEnvTokenChange={setAdminEnvToken}
+                hasExeUpdate={Boolean(
+                  exeUpdaterState &&
+                    (exeUpdaterState.status === 'available' || exeUpdaterState.status === 'ready')
+                )}
+                exeUpdateVersion={exeUpdaterState?.availableVersion ?? null}
               />
             </Suspense>
           )}
@@ -1476,9 +1504,12 @@ export function App() {
             isOpen={windowsModalOpen}
             onClose={() => setWindowsModalOpen(false)}
             canUpdateSystem={store.hasPermission('reports')}
+            isAdmin={isAdmin}
+            adminEnvToken={adminEnvToken}
             settings={store.settings}
             onUpdateSettings={store.updateSettings}
             onRefreshServiceWorker={pwa.refreshServiceWorker}
+            exeUpdaterState={exeUpdaterState}
           />
         </Suspense>
       )}

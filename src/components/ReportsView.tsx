@@ -81,6 +81,8 @@ interface ReportsViewProps {
   isAdmin?: boolean;
   adminEnvToken?: string | null;
   onAdminEnvTokenChange?: (token: string | null) => void;
+  hasExeUpdate?: boolean;
+  exeUpdateVersion?: string | null;
 }
 
 const REPORT_PERIOD_OPTIONS: Array<{ id: ReportPeriod; label: string }> = [
@@ -125,6 +127,8 @@ export function ReportsView({
   isAdmin = false,
   adminEnvToken = null,
   onAdminEnvTokenChange,
+  hasExeUpdate = false,
+  exeUpdateVersion = null,
 }: ReportsViewProps) {
   const [period, setPeriod] = useState<ReportPeriod>('all');
   const [topSortBy, setTopSortBy] = useState<'revenue' | 'quantity'>('revenue');
@@ -1564,10 +1568,21 @@ export function ReportsView({
                 <button
                   type="button"
                   onClick={() => onOpenWindowsUpdateModal()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                  title={
+                    hasExeUpdate && exeUpdateVersion
+                      ? `Có bản cập nhật mới v${exeUpdateVersion}`
+                      : undefined
+                  }
+                  className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Cập nhật hệ thống
+                  {hasExeUpdate && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                      aria-label="Có bản cập nhật mới"
+                    />
+                  )}
                 </button>
               )}
             </div>
