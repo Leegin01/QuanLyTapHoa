@@ -792,26 +792,50 @@ function createDesktopUpdater({ app, shell, safeStorage, getMainWindow, getLocal
       Accept: 'application/vnd.github+json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
-    const apiUrl = `https://api.github.com/repos/${repoSlug}/releases/latest`;
-    let releaseJson;
+    const baseApi = `https://api.github.com/repos/${repoSlug}`;
+    const apiUrl = `${baseApi}/releases/latest`;
+    let releaseJson = null;
     try {
       const body = await fetchUtf8Text(apiUrl, headers);
       releaseJson = JSON.parse(body);
     } catch (err) {
       if (err && err.statusCode === 404) {
-        throw new Error(
-          token
-            ? `Chưa tìm thấy bản phát hành (Release) nào trên ${repoSlug}.`
-            : `Không tìm thấy bản phát hành trên ${repoSlug} (nếu repo là Private, vui lòng nhập GITHUB_TOKEN).`
-        );
-      }
-      if (err && err.statusCode === 401) {
+        // Fallback: check /releases list in case the newest .exe was published as a pre-release
+        try {
+          const listBody = await fetchUtf8Text(`${baseApi}/releases?per_page=10`, headers);
+          const list = JSON.parse(listBody);
+          if (Array.isArray(list)) {
+            releaseJson =
+              list.find(
+                (r) =>
+                  r &&
+                  !r.draft &&
+                  Array.isArray(r.assets) &&
+                  r.assets.some((a) => typeof a?.name === 'string' && /\.exe$/i.test(a.name))
+              ) || null;
+          }
+          if (!releaseJson) {
+            throw new Error(
+              `Kho ${repoSlug}/releases hiện chưa có bản phát hành (Release) nào đính kèm tệp .exe.`
+            );
+          }
+        } catch (fallbackErr) {
+          if (fallbackErr && fallbackErr.statusCode === 404) {
+            throw new Error(
+              token
+                ? `Không tìm thấy kho ${repoSlug} hoặc token không có quyền đọc Releases.`
+                : `Không tìm thấy kho ${repoSlug} (nếu repo là Private, vui lòng nhập GITHUB_TOKEN).`
+            );
+          }
+          throw fallbackErr;
+        }
+      } else if (err && err.statusCode === 401) {
         throw new Error('GITHUB_TOKEN không hợp lệ hoặc đã hết hạn.');
-      }
-      if (err && err.statusCode === 403) {
+      } else if (err && err.statusCode === 403) {
         throw new Error('Vượt hạn mức API GitHub hoặc token thiếu quyền đọc Releases.');
+      } else {
+        throw err;
       }
-      throw err;
     }
 
     const assets = Array.isArray(releaseJson.assets) ? releaseJson.assets : [];

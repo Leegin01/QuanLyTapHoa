@@ -372,12 +372,117 @@ export interface StoreSettings {
   bankAccounts?: StoreBankAccount[];
   defaultBankAccountId?: string;
   openingCash: number;
+  cafeEnabled?: boolean;
   githubRepo?: string;
   githubBranch?: string;
 }
 
+export type CafeCategory =
+  | 'Cà phê'
+  | 'Trà trái cây'
+  | 'Trà sữa'
+  | 'Nước ép / Sinh tố'
+  | 'Bánh ngọt';
+
+export type CafeSize = 'S' | 'M' | 'L';
+
+export interface CafeTopping {
+  id: string;
+  name: string;
+  price: number;
+  costPrice: number;
+}
+
+export type CafeOrderType = 'dine_in' | 'takeaway' | 'delivery';
+export type CafeDeliveryChannel = 'self' | 'shopeefood' | 'grabfood' | 'befood';
+export type CafeBarTicketStatus = 'pending' | 'preparing' | 'done';
+
+export interface CafeMenuItem {
+  id: string;
+  name: string;
+  category: CafeCategory;
+  basePrice: number;
+  costPrice: number;
+  sizeMExtra: number;
+  sizeLExtra: number;
+  available: boolean;
+  isBestSeller?: boolean;
+}
+
+export interface CafeOrderLine {
+  key: string;
+  itemId: string;
+  name: string;
+  size: CafeSize;
+  sugar: string;
+  ice: string;
+  toppings: Array<{ id: string; name: string; price: number; costPrice: number }>;
+  note: string;
+  quantity: number;
+  unitPrice: number;
+  unitCost: number;
+  sentQty?: number;
+}
+
+export interface CafeTableReservation {
+  guestName: string;
+  guestPhone: string;
+  guestCount: number;
+  reservedFor: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface CafeTable {
+  id: string;
+  name: string;
+  area: string;
+  seats?: number;
+  reservation?: CafeTableReservation | null;
+}
+
+export interface CafeTableOrder {
+  tableId: string;
+  lines: CafeOrderLine[];
+  discount: number;
+  customerId: string;
+  note: string;
+  openedAt: string;
+  orderType?: CafeOrderType;
+  guestCount?: number;
+  serviceChargePct?: number;
+  shippingFee?: number;
+  deliveryChannel?: CafeDeliveryChannel;
+  deliveryAddress?: string;
+  deliveryPhone?: string;
+}
+
+export interface CafeBarTicketItem {
+  key: string;
+  itemId: string;
+  name: string;
+  optionsText: string;
+  quantity: number;
+  done: boolean;
+  action: 'add' | 'cancel';
+}
+
+export interface CafeBarTicket {
+  id: string;
+  code: string;
+  tableId: string;
+  tableName: string;
+  orderType: CafeOrderType;
+  note: string;
+  items: CafeBarTicketItem[];
+  status: CafeBarTicketStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ActiveView =
   | 'pos'
+  | 'cafe'
   | 'inventory'
   | 'invoices'
   | 'einvoice'

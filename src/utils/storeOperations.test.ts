@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Product } from '../types/store.ts';
 import {
+  VND_DENOMINATIONS,
   buildDebtReminderMessage,
+  computeCashFromDenominations,
+  computeNetCashflow,
   computeOperationalAlerts,
   computeReorderPlan,
   computeSmartCashSuggestions,
@@ -134,3 +137,31 @@ test('computeOperationalAlerts flags stock, expiry, negative profit, and high de
   assert.equal(ids.includes('negative-profit'), true);
   assert.equal(ids.includes('high-debt'), true);
 });
+
+test('computeCashFromDenominations sums valid VND bill counts accurately', () => {
+  assert.equal(VND_DENOMINATIONS[0], 500000);
+  assert.equal(VND_DENOMINATIONS[VND_DENOMINATIONS.length - 1], 1000);
+  assert.equal(
+    computeCashFromDenominations({
+      500000: 2,
+      200000: 3,
+      50000: 4,
+      10000: 5,
+      5000: -2, // negative ignored
+      1000: 3.9, // floored to 3
+    }),
+    1000000 + 600000 + 200000 + 50000 + 3000
+  );
+  assert.equal(computeCashFromDenominations({}), 0);
+});
+
+test('computeNetCashflow computes income, expense, and net delta safely', () => {
+  const res = computeNetCashflow([
+    { type: 'income', amount: 500000 },
+    { type: 'expense', amount: 180000 },
+    { type: 'expense', amount: 70000 },
+    { type: 'income', amount: -50 },
+  ]);
+  assert.deepEqual(res, { income: 500000, expense: 250000, net: 250000 });
+});
+

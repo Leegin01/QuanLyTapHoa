@@ -10,6 +10,7 @@ import {
   formatVND,
   getPaymentMethodLabel,
 } from '../utils/format';
+import { isCafeInvoice } from '../utils/cafeHelpers';
 
 interface InvoicesViewProps {
   invoices: Invoice[];
@@ -24,9 +25,15 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'retail' | 'cafe'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'amount_desc' | 'profit_desc'>('newest');
 
   const deferredSearch = useDeferredValue(search);
+
+  const hasCafeInvoices = useMemo(
+    () => invoices.some((inv) => isCafeInvoice(inv)),
+    [invoices]
+  );
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
@@ -41,6 +48,8 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
       if (methodFilter !== 'all' && inv.paymentMethod !== methodFilter) return false;
       if (statusFilter === 'completed' && inv.status === 'voided') return false;
       if (statusFilter === 'voided' && inv.status !== 'voided') return false;
+      if (sourceFilter === 'cafe' && !isCafeInvoice(inv)) return false;
+      if (sourceFilter === 'retail' && isCafeInvoice(inv)) return false;
 
       if (periodFilter !== 'all') {
         const invDate = new Date(inv.createdAt);
@@ -77,7 +86,7 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
       }
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-  }, [invoices, deferredSearch, methodFilter, periodFilter, fromDate, toDate, statusFilter, sortBy]);
+  }, [invoices, deferredSearch, methodFilter, periodFilter, fromDate, toDate, statusFilter, sourceFilter, sortBy]);
 
   const completedFiltered = useMemo(
     () => filtered.filter((inv) => inv.status !== 'voided'),
@@ -357,28 +366,55 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
           </button>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit overflow-x-auto">
-          {(
-            [
-              { id: 'all', label: 'Tất cả' },
-              { id: 'cash', label: 'Tiền mặt' },
-              { id: 'transfer', label: 'Chuyển khoản' },
-              { id: 'credit', label: 'Ghi nợ' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setMethodFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                methodFilter === tab.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit max-w-full overflow-x-auto">
+            {(
+              [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'cash', label: 'Tiền mặt' },
+                { id: 'transfer', label: 'Chuyển khoản' },
+                { id: 'credit', label: 'Ghi nợ' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setMethodFilter(tab.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                  methodFilter === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {hasCafeInvoices && (
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit max-w-full overflow-x-auto">
+              {(
+                [
+                  { id: 'all', label: 'Mọi quầy' },
+                  { id: 'retail', label: 'Tạp hoá' },
+                  { id: 'cafe', label: 'Quán cà phê' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSourceFilter(tab.id)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    sourceFilter === tab.id
+                      ? 'bg-white text-teal-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -436,6 +472,9 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
                         {invoice.buyerCompany || invoice.customerName}
                       </td>
                       <td className="py-2.5 px-4 text-xs text-slate-600 max-w-xs truncate">
+                        {isCafeInvoice(invoice) && (
+                          <span className="font-semibold text-teal-700 mr-1.5">Cà phê ·</span>
+                        )}
                         {summaryText}
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap">

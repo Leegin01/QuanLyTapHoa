@@ -768,7 +768,7 @@ export function PosView({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Left: Catalog */}
-      <div className="lg:col-span-8 space-y-4">
+      <div className="lg:col-span-7 xl:col-span-8 space-y-4">
         {parkedOrders.length > 0 && (
           <div className="bg-white border border-slate-200 rounded-lg p-3 flex items-center gap-2 overflow-x-auto">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 shrink-0 pr-1">
@@ -867,7 +867,7 @@ export function PosView({
           )}
 
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => setCategory('all')}
@@ -1066,7 +1066,10 @@ export function PosView({
       </div>
 
       {/* Right: Retail Invoice Panel */}
-      <div className="lg:col-span-4 bg-white border border-slate-200 rounded-lg p-4 flex flex-col gap-2.5 overflow-hidden lg:sticky lg:top-0 lg:h-[calc(100vh-6.5rem)]">
+      <div
+        id="pos-cart-panel"
+        className="lg:col-span-5 xl:col-span-4 bg-white border border-slate-200 rounded-lg p-4 flex flex-col gap-2.5 overflow-y-auto lg:sticky lg:top-0 lg:max-h-[calc(100dvh-6.5rem)] scroll-mt-16"
+      >
         <div className="shrink-0 space-y-2 border-b border-slate-200 pb-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -1229,10 +1232,10 @@ export function PosView({
         )}
 
         <div className="space-y-3 pt-1">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-3">
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="pos-customer" className="text-xs font-medium text-slate-700">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label htmlFor="pos-customer" className="text-xs font-medium text-slate-700 whitespace-nowrap">
                   Khách hàng
                 </label>
                 <button
@@ -1241,7 +1244,7 @@ export function PosView({
                     setQuickCustError('');
                     setQuickCustomerOpen(true);
                   }}
-                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-teal-700 hover:underline"
+                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-teal-700 hover:underline whitespace-nowrap shrink-0"
                 >
                   <UserPlus className="w-3 h-3" />
                   Thêm mới
@@ -1350,7 +1353,7 @@ export function PosView({
                     }
                     setErrorMsg('');
                   }}
-                  className={`py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  className={`px-1 py-2 min-h-[38px] text-xs font-medium rounded transition-colors leading-tight text-center ${
                     paymentMethod === m.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1848,7 +1851,7 @@ export function PosView({
             type="button"
             onClick={() => handleCheckout()}
             disabled={cartLines.length === 0}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors"
+            className="w-full py-3 sm:py-2.5 px-4 min-h-[44px] text-sm font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors"
           >
             {cartLines.length === 0
               ? 'Thanh toán & Xuất hoá đơn (F9)'
@@ -1858,6 +1861,27 @@ export function PosView({
           </button>
         </div>
       </div>
+
+      {cartLines.length > 0 && (
+        <div className="lg:hidden fixed bottom-3 left-3 right-3 z-20 safe-pb pointer-events-none">
+          <button
+            type="button"
+            onClick={() =>
+              document
+                .getElementById('pos-cart-panel')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+            className="pointer-events-auto w-full flex items-center justify-between gap-3 px-4 py-3 min-h-[48px] bg-teal-700 hover:bg-teal-800 text-white rounded-lg shadow-lg border border-teal-800/30 text-xs font-semibold"
+          >
+            <span>
+              Giỏ hàng · {cartLines.reduce((s, l) => s + l.item.quantity, 0)} món
+            </span>
+            <span className="font-mono-tabular whitespace-nowrap shrink-0">
+              {formatVND(totalAmount)} · Thanh toán
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Custom Ad-hoc Item Modal */}
       {customModalOpen && (

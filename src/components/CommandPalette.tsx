@@ -4,6 +4,7 @@ import {
   BarChart3,
   BookOpen,
   BookUser,
+  Coffee,
   FileCheck2,
   Package,
   Printer,
@@ -47,6 +48,7 @@ interface PaletteItem {
 
 const VIEW_ICONS: Record<ActiveView, typeof Search> = {
   pos: ShoppingCart,
+  cafe: Coffee,
   inventory: Package,
   invoices: ReceiptText,
   einvoice: FileCheck2,

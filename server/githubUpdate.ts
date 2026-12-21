@@ -544,3 +544,214 @@ export async function pushSourceToGitHub(
     throw new Error(`Không thể đẩy mã lên GitHub: ${sanitize(rawMsg)}`);
   }
 }
+
+export interface LatestWindowsExeResult {
+  ok: boolean;
+  repoSlug: string;
+  localVersion: string;
+  tagName: string | null;
+  releaseVersion: string | null;
+  releaseName: string | null;
+  publishedAt: string | null;
+  releaseUrl: string | null;
+  hasUpdate: boolean;
+  fileName: string | null;
+  fileSize: number;
+  downloadUrl: string | null;
+  usesProxy: boolean;
+  message: string;
+}
+
+function sanitizeExeDownloadName(name: string): string {
+  const base = path.basename(String(name || '')).replace(/[^A-Za-z0-9._-]/g, '_');
+  if (!base || base === '.' || base === '..') return 'QuanLyTapHoa-Setup.exe';
+  return base.toLowerCase().endsWith('.exe') ? base : `${base}.exe`;
+}
+
+export async function getLatestWindowsExeRelease(
+  rootDir: string,
+  rawRepo: string
+): Promise<LatestWindowsExeResult> {
+  const parsed = parseGitHubRepoInput(rawRepo);
+  const localVersion = getLocalPackageVersion(rootDir);
+  const hasToken = Boolean(process.env.GITHUB_TOKEN?.trim());
+  const headers = githubHeaders();
+
+  const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`;
+  let resp = await fetch(`${baseApi}/releases/latest`, {
+    headers,
+    signal: AbortSignal.timeout(12000),
+  });
+
+  type GitHubReleasePayload = {
+    draft?: boolean;
+    tag_name?: string;
+    name?: string;
+    published_at?: string;
+    html_url?: string;
+    assets?: Array<{
+      id?: number;
+      name?: string;
+      size?: number;
+      browser_download_url?: string;
+    }>;
+  };
+
+  let rel: GitHubReleasePayload | null = null;
+
+  if (resp.ok) {
+    rel = (await resp.json()) as GitHubReleasePayload;
+  } else if (resp.status === 404) {
+    // Fallback to /releases list (covers pre-releases & distinguishes public empty repo vs private 404)
+    const listResp = await fetch(`${baseApi}/releases?per_page=10`, {
+      headers,
+      signal: AbortSignal.timeout(12000),
+    });
+    if (listResp.ok) {
+      const list = (await listResp.json()) as GitHubReleasePayload[];
+      if (Array.isArray(list)) {
+        rel =
+          list.find(
+            (r) =>
+              r &&
+              !r.draft &&
+              Array.isArray(r.assets) &&
+              r.assets.some((a) => typeof a?.name === 'string' && /\.exe$/i.test(a.name))
+          ) || null;
+      }
+      if (!rel) {
+        throw new Error(
+          `Kho https://github.com/${parsed.slug}/releases hiện chưa có bản phát hành (Release) nào đính kèm tệp .exe.`
+        );
+      }
+    } else if (listResp.status === 404) {
+      throw new Error(
+        hasToken
+          ? `Không tìm thấy kho ${parsed.slug} hoặc GITHUB_TOKEN thiếu quyền đọc Releases.`
+          : `Không tìm thấy kho ${parsed.slug} (nếu kho đang để Private, hãy cấu hình GITHUB_TOKEN trong Biến môi trường hệ thống).`
+      );
+    } else {
+      resp = listResp;
+    }
+  }
+
+  if (!rel) {
+    if (resp.status === 401) {
+      throw new Error('GITHUB_TOKEN không hợp lệ hoặc đã hết hạn.');
+    }
+    if (resp.status === 403 || resp.status === 429) {
+      throw new Error('GitHub API đang giới hạn lượt truy cập tạm thời. Vui lòng thử lại sau ít phút.');
+    }
+    throw new Error(`Không kiểm tra được bản phát hành trên GitHub (HTTP ${resp.status}).`);
+  }
+
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const exeAssets = assets.filter(
+    (a) => typeof a?.name === 'string' && /\.exe$/i.test(a.name) && typeof a?.id === 'number'
+  );
+  const chosen =
+    exeAssets.find((a) => /setup/i.test(String(a.name))) ||
+    exeAssets.find((a) => /portable/i.test(String(a.name))) ||
+    exeAssets[0];
+
+  if (!chosen || !chosen.name || !chosen.id) {
+    throw new Error(
+      `Bản phát hành mới nhất (${rel.tag_name || 'latest'}) trên ${parsed.slug} chưa đính kèm tệp .exe.`
+    );
+  }
+
+  const safeName = sanitizeExeDownloadName(chosen.name);
+  const tagName = String(rel.tag_name || '').trim() || null;
+  const releaseVersion = tagName
+    ? tagName.replace(/^v(?=\d)/i, '').split('-')[0] || null
+    : null;
+  const versionCmp = compareSemver(releaseVersion, localVersion);
+  const hasUpdate = versionCmp > 0;
+
+  const isPublicBrowserUrl =
+    !hasToken &&
+    typeof chosen.browser_download_url === 'string' &&
+    /^https:\/\/github\.com\//i.test(chosen.browser_download_url);
+
+  const downloadUrl = isPublicBrowserUrl
+    ? chosen.browser_download_url!
+    : `/api/system/github-download-exe?repo=${encodeURIComponent(parsed.slug)}&assetId=${encodeURIComponent(String(chosen.id))}&name=${encodeURIComponent(safeName)}`;
+
+  return {
+    ok: true,
+    repoSlug: parsed.slug,
+    localVersion,
+    tagName,
+    releaseVersion,
+    releaseName: rel.name || tagName || safeName,
+    publishedAt: rel.published_at ?? null,
+    releaseUrl:
+      typeof rel.html_url === 'string' && /^https:\/\/github\.com\//i.test(rel.html_url)
+        ? rel.html_url
+        : `${parsed.repoUrl}/releases/latest`,
+    hasUpdate,
+    fileName: safeName,
+    fileSize: Number(chosen.size) || 0,
+    downloadUrl,
+    usesProxy: !isPublicBrowserUrl,
+    message: hasUpdate
+      ? `Đã tìm thấy bản mới ${tagName} — đang tự động tải ${safeName}...`
+      : `Đang tự động tải bản phát hành mới nhất (${safeName}) từ ${parsed.slug}...`,
+  };
+}
+
+export async function fetchGitHubReleaseExeResponse(
+  rawRepo: string,
+  rawAssetId: string
+): Promise<{ response: Response; fileName?: string }> {
+  const parsed = parseGitHubRepoInput(rawRepo);
+  if (!/^\d+$/.test(rawAssetId)) {
+    throw new Error('Mã tệp phát hành (assetId) không hợp lệ.');
+  }
+  const token = process.env.GITHUB_TOKEN?.trim();
+  const assetApiUrl = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/assets/${rawAssetId}`;
+  const headers: Record<string, string> = {
+    Accept: 'application/octet-stream',
+    'User-Agent': 'QuanLyTapHoa-Updater/1.0',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  // Follow first redirect manually so Authorization header is never sent to external CDN origins
+  const first = await fetch(assetApiUrl, {
+    headers,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(20000),
+  });
+
+  if ([301, 302, 303, 307, 308].includes(first.status)) {
+    const location = first.headers.get('location');
+    if (!location) {
+      throw new Error('Không nhận được đường dẫn tải tệp từ GitHub.');
+    }
+    let nextUrl: URL;
+    try {
+      nextUrl = new URL(location);
+    } catch {
+      throw new Error('Đường dẫn tải tệp từ GitHub không hợp lệ.');
+    }
+    if (nextUrl.protocol !== 'https:') {
+      throw new Error('Đường dẫn tải tệp không sử dụng HTTPS bảo mật.');
+    }
+    const cdnResp = await fetch(nextUrl.toString(), {
+      headers: { 'User-Agent': 'QuanLyTapHoa-Updater/1.0' },
+      signal: AbortSignal.timeout(120000),
+    });
+    if (!cdnResp.ok) {
+      throw new Error(`Không tải được tệp .exe từ máy chủ lưu trữ (HTTP ${cdnResp.status}).`);
+    }
+    return { response: cdnResp };
+  }
+
+  if (!first.ok) {
+    throw new Error(`Không tải được tệp .exe từ GitHub (HTTP ${first.status}).`);
+  }
+  return { response: first };
+}
+

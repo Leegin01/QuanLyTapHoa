@@ -301,7 +301,9 @@ export function computeCategoryPerformance(
     });
 
     inv.items.forEach((item, idx) => {
-      const cat = productCategoryMap.get(item.productId) ?? 'Khác';
+      const cat = item.productId.startsWith('cafe-')
+        ? 'Quán cà phê'
+        : productCategoryMap.get(item.productId) ?? 'Khác';
       const cur = totals.get(cat) ?? { revenue: 0, cost: 0 };
       const rev = Math.max(0, lineGrosses[idx] - lineDiscounts[idx]);
       const cost = item.costPrice * item.quantity;

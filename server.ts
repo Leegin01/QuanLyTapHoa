@@ -22,6 +22,8 @@ import {
   DEFAULT_GITHUB_REPO,
   applyGitHubUpdate,
   checkGitHubUpdate,
+  fetchGitHubReleaseExeResponse,
+  getLatestWindowsExeRelease,
   pushSourceToGitHub,
 } from './server/githubUpdate.ts';
 import {
@@ -466,6 +468,64 @@ export async function startServer(options: StartServerOptions = {}) {
       hasUpdateFeedUrl: Boolean(updateFeedUrl),
       updateFeedUrl,
     });
+  });
+
+  app.post('/api/system/github-latest-exe', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const repo =
+        typeof body.repo === 'string' && body.repo.trim()
+          ? body.repo.trim()
+          : process.env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO;
+      const result = await getLatestWindowsExeRelease(projectRoot, repo);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Không tìm thấy tệp cài đặt Windows (.exe) trên GitHub.',
+      });
+    }
+  });
+
+  app.get('/api/system/github-download-exe', async (req, res) => {
+    try {
+      const rawRepo =
+        typeof req.query.repo === 'string' && req.query.repo.trim()
+          ? req.query.repo.trim()
+          : process.env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO;
+      const assetId = typeof req.query.assetId === 'string' ? req.query.assetId.trim() : '';
+      const rawName = typeof req.query.name === 'string' ? req.query.name.trim() : '';
+      const safeName = (() => {
+        const cleaned = path.basename(rawName).replace(/[^A-Za-z0-9._-]/g, '_');
+        if (!cleaned || cleaned === '.' || cleaned === '..') return 'QuanLyTapHoa-Setup.exe';
+        return cleaned.toLowerCase().endsWith('.exe') ? cleaned : `${cleaned}.exe`;
+      })();
+
+      const { response: upstream } = await fetchGitHubReleaseExeResponse(rawRepo, assetId);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      const contentLen = upstream.headers.get('content-length');
+      if (contentLen && /^\d+$/.test(contentLen)) {
+        res.setHeader('Content-Length', contentLen);
+      }
+      if (!upstream.body) {
+        res.status(502).json({ ok: false, message: 'Không nhận được dữ liệu tệp .exe.' });
+        return;
+      }
+      const { Readable } = await import('node:stream');
+      Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(400).json({
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Không tải được tệp .exe từ GitHub.',
+        });
+      }
+    }
   });
 
   app.get('/api/system/env/auth-status', (_req, res) => {

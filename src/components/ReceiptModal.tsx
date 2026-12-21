@@ -253,23 +253,23 @@ export function ReceiptModal({
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-slate-500 border-b border-slate-100">
-                  <th className="text-left font-medium pb-2">Mặt hàng</th>
-                  <th className="text-right font-medium pb-2">SL</th>
-                  <th className="text-right font-medium pb-2">Đơn giá</th>
-                  <th className="text-right font-medium pb-2">Thành tiền</th>
+                  <th className="text-left font-medium pb-2 pr-2">Mặt hàng</th>
+                  <th className="text-right font-medium pb-2 px-1.5 whitespace-nowrap">SL</th>
+                  <th className="text-right font-medium pb-2 px-1.5 whitespace-nowrap">Đơn giá</th>
+                  <th className="text-right font-medium pb-2 pl-1.5 whitespace-nowrap">Thành tiền</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {invoice.items.map((item, idx) => (
                   <tr key={`${item.productId}-${item.unitMode ?? 'unit'}-${idx}`}>
-                    <td className="py-2 pr-2 text-slate-900 font-medium">{item.name}</td>
-                    <td className="py-2 text-right font-mono-tabular text-slate-700 whitespace-nowrap">
+                    <td className="py-2 pr-2 text-slate-900 font-medium break-words">{item.name}</td>
+                    <td className="py-2 px-1.5 text-right font-mono-tabular text-slate-700 whitespace-nowrap">
                       {item.quantity} {item.unit}
                     </td>
-                    <td className="py-2 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
+                    <td className="py-2 px-1.5 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
                       {formatVND(item.sellPrice)}
                     </td>
-                    <td className="py-2 text-right font-mono-tabular font-medium text-slate-900 whitespace-nowrap">
+                    <td className="py-2 pl-1.5 text-right font-mono-tabular font-medium text-slate-900 whitespace-nowrap">
                       {formatVND(item.sellPrice * item.quantity)}
                     </td>
                   </tr>

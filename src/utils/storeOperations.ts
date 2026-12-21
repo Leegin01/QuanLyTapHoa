@@ -187,3 +187,33 @@ export function computeOperationalAlerts(params: {
 
   return alerts;
 }
+
+export const VND_DENOMINATIONS = [
+  500000, 200000, 100000, 50000, 20000, 10000, 5000, 2000, 1000,
+] as const;
+
+export function computeCashFromDenominations(
+  counts: Partial<Record<number, number>>
+): number {
+  let total = 0;
+  for (const denom of VND_DENOMINATIONS) {
+    const rawQty = Number(counts[denom] ?? 0);
+    if (!Number.isFinite(rawQty) || rawQty <= 0) continue;
+    total += denom * Math.floor(rawQty);
+  }
+  return total;
+}
+
+export function computeNetCashflow(
+  entries: Array<{ type: 'income' | 'expense'; amount: number }>
+): { income: number; expense: number; net: number } {
+  let income = 0;
+  let expense = 0;
+  for (const entry of entries) {
+    const amt = Number.isFinite(entry.amount) ? Math.max(0, entry.amount) : 0;
+    if (entry.type === 'income') income += amt;
+    else expense += amt;
+  }
+  return { income, expense, net: income - expense };
+}
+

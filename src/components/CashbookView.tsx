@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, Lock, LogIn, Plus, Trash2, X } from 'lucide-react';
+import { Banknote, Download, Lock, LogIn, Plus, Search, Trash2, X } from 'lucide-react';
 import { SHIFT_PRESETS, getSuggestedShiftLabel } from '../data/seed';
 import {
   ActiveShift,
@@ -17,6 +17,11 @@ import {
   formatTimeOnly,
   formatVND,
 } from '../utils/format';
+import {
+  VND_DENOMINATIONS,
+  computeCashFromDenominations,
+  computeNetCashflow,
+} from '../utils/storeOperations';
 
 interface CashbookViewProps {
   invoices: Invoice[];
@@ -75,6 +80,8 @@ export function CashbookView({
 }: CashbookViewProps) {
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
   const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | '7days' | 'month'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [entryType, setEntryType] = useState<'income' | 'expense'>('expense');
   const [entryCategory, setEntryCategory] = useState(EXPENSE_CATEGORIES[0]);
@@ -85,6 +92,8 @@ export function CashbookView({
 
   const [closeShiftOpen, setCloseShiftOpen] = useState(false);
   const [actualCashInput, setActualCashInput] = useState('');
+  const [showDenomCounter, setShowDenomCounter] = useState(false);
+  const [denomCounts, setDenomCounts] = useState<Partial<Record<number, number>>>({});
   const [shiftNote, setShiftNote] = useState('');
   const [shiftError, setShiftError] = useState('');
   const [checkInOpen, setCheckInOpen] = useState(false);
@@ -190,33 +199,65 @@ export function CashbookView({
     };
   }, [invoices, debtTransactions, cashbookEntries, effectiveOpeningCash, lastShiftTime]);
 
+  const allCategories = useMemo(() => {
+    const set = new Set<string>([...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES]);
+    for (const entry of cashbookEntries) {
+      if (entry.category?.trim()) set.add(entry.category.trim());
+    }
+    return Array.from(set);
+  }, [cashbookEntries]);
+
   const filteredEntries = useMemo(() => {
     const now = new Date();
     const todayStr = now.toDateString();
     const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const q = searchQuery.trim().toLowerCase();
 
     return cashbookEntries.filter((e) => {
       if (filterType !== 'all' && e.type !== filterType) return false;
+      if (categoryFilter !== 'all' && e.category !== categoryFilter) return false;
       if (periodFilter !== 'all') {
         const d = new Date(e.createdAt);
         if (periodFilter === 'today' && d.toDateString() !== todayStr) return false;
         if (periodFilter === '7days' && d < sevenDaysAgo) return false;
         if (periodFilter === 'month' && d < monthStart) return false;
       }
+      if (q) {
+        const matchNote = (e.note || '').toLowerCase().includes(q);
+        const matchCat = (e.category || '').toLowerCase().includes(q);
+        if (!matchNote && !matchCat) return false;
+      }
       return true;
     });
-  }, [cashbookEntries, filterType, periodFilter]);
+  }, [cashbookEntries, filterType, categoryFilter, periodFilter, searchQuery]);
 
-  const filteredSummary = useMemo(() => {
-    const income = filteredEntries
-      .filter((e) => e.type === 'income')
-      .reduce((s, e) => s + e.amount, 0);
-    const expense = filteredEntries
-      .filter((e) => e.type === 'expense')
-      .reduce((s, e) => s + e.amount, 0);
-    return { income, expense };
-  }, [filteredEntries]);
+  const filteredSummary = useMemo(
+    () => computeNetCashflow(filteredEntries),
+    [filteredEntries]
+  );
+
+  const countedDenomTotal = useMemo(
+    () => computeCashFromDenominations(denomCounts),
+    [denomCounts]
+  );
+
+  const handleDenomChange = (denom: number, raw: string) => {
+    const digits = raw.replace(/[^\d]/g, '');
+    const qty = digits === '' ? 0 : Math.max(0, Math.floor(Number(digits)));
+    setDenomCounts((prev) => {
+      const next = { ...prev };
+      if (qty > 0) next[denom] = qty;
+      else delete next[denom];
+      setActualCashInput(String(computeCashFromDenominations(next)));
+      return next;
+    });
+  };
+
+  const handleResetDenoms = () => {
+    setDenomCounts({});
+    setActualCashInput('0');
+  };
 
   const openNewEntry = (type: 'income' | 'expense') => {
     setEntryType(type);
@@ -271,6 +312,8 @@ export function CashbookView({
       creditSales: shiftTotals.creditSales,
     });
     setShiftError('');
+    setShowDenomCounter(false);
+    setDenomCounts({});
     setCloseShiftOpen(false);
     setShiftNote('');
   };
@@ -320,7 +363,7 @@ export function CashbookView({
       e.type === 'income' ? e.amount : 0,
       e.type === 'expense' ? e.amount : 0,
     ]);
-    const netCashflow = filteredSummary.income - filteredSummary.expense;
+    const netCashflow = filteredSummary.net;
     downloadCsv(`so-quy-thu-chi-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows, {
       summaryRows: [
         [
@@ -344,6 +387,68 @@ export function CashbookView({
           netCashflow >= 0 ? 'Thặng dư quỹ' : 'Chi vượt thu',
           netCashflow >= 0 ? netCashflow : '',
           netCashflow < 0 ? Math.abs(netCashflow) : '',
+        ],
+      ],
+    });
+  };
+
+  const handleExportShiftClosingsCsv = () => {
+    if (shiftClosings.length === 0) return;
+    const headers = [
+      'STT',
+      'Mã chốt ca',
+      'Ca làm việc',
+      'Nhân viên',
+      'Ngày chốt',
+      'Giờ chốt',
+      'Tiền đầu ca (đ)',
+      'Bán hàng TM (đ)',
+      'Thu nợ TM (đ)',
+      'Thu khác TM (đ)',
+      'Chi TM (đ)',
+      'Dự kiến tại két (đ)',
+      'Thực tế kiểm đếm (đ)',
+      'Chênh lệch (đ)',
+      'Ghi chú',
+    ];
+    const rows = shiftClosings.map((sc, idx) => [
+      idx + 1,
+      sc.id,
+      sc.shiftLabel || '',
+      sc.staffName || '',
+      formatDateOnly(sc.closedAt),
+      formatTimeOnly(sc.closedAt),
+      sc.openingCash,
+      sc.cashSales,
+      sc.cashDebtCollected,
+      sc.cashOtherIncome,
+      sc.cashExpenses,
+      sc.expectedCash,
+      sc.actualCash,
+      sc.difference,
+      sc.note || '',
+    ]);
+    const totalExpected = shiftClosings.reduce((s, sc) => s + sc.expectedCash, 0);
+    const totalActual = shiftClosings.reduce((s, sc) => s + sc.actualCash, 0);
+    const totalDiff = shiftClosings.reduce((s, sc) => s + sc.difference, 0);
+    downloadCsv(`lich-su-chot-ca-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows, {
+      summaryRows: [
+        [
+          '',
+          'TỔNG CỘNG',
+          `${shiftClosings.length} biên bản`,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          totalExpected,
+          totalActual,
+          totalDiff,
+          '',
         ],
       ],
     });
@@ -459,6 +564,8 @@ export function CashbookView({
               type="button"
               onClick={() => {
                 setActualCashInput(String(Math.max(0, shiftTotals.expectedCash)));
+                setShowDenomCounter(false);
+                setDenomCounts({});
                 setShiftNote('');
                 setShiftError('');
                 setCloseShiftOpen(true);
@@ -466,7 +573,7 @@ export function CashbookView({
               className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded hover:bg-slate-800 transition-colors whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
-              {activeShift ? 'Check-out & Chốt ca' : 'Kiểm két & Chốt ca'}
+              {activeShift ? 'Check-out & Chốt ca' : 'Kiểm két'}
             </button>
           </div>
         </div>
@@ -514,6 +621,20 @@ export function CashbookView({
                   <option value="7days">7 ngày gần nhất</option>
                   <option value="month">Tháng này</option>
                 </select>
+
+                <select
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600 max-w-[190px]"
+                  aria-label="Lọc theo hạng mục"
+                >
+                  <option value="all">Mọi hạng mục</option>
+                  {allCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -544,16 +665,47 @@ export function CashbookView({
               </div>
             </div>
 
-            <div className="flex items-center gap-4 text-xs text-slate-600 font-mono-tabular">
-              <span>{filteredEntries.length} phiếu đang xem</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Thu: <strong className="text-emerald-700">+{formatVND(filteredSummary.income)}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Chi: <strong className="text-amber-700">-{formatVND(filteredSummary.expense)}</strong>
-              </span>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm nội dung, hạng mục..."
+                  className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Xoá từ khoá"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 flex-wrap text-xs text-slate-600 font-mono-tabular">
+                <span>{filteredEntries.length} phiếu</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Thu: <strong className="text-emerald-700">+{formatVND(filteredSummary.income)}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Chi: <strong className="text-amber-700">-{formatVND(filteredSummary.expense)}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Ròng:{' '}
+                  <strong className={filteredSummary.net >= 0 ? 'text-emerald-700' : 'text-red-600'}>
+                    {filteredSummary.net >= 0 ? '+' : ''}
+                    {formatVND(filteredSummary.net)}
+                  </strong>
+                </span>
+              </div>
             </div>
           </div>
 
@@ -644,13 +796,22 @@ export function CashbookView({
 
         {/* Shift Closings History */}
         <div className="lg:col-span-4 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900">Lịch sử chốt ca</h2>
+            <button
+              type="button"
+              onClick={handleExportShiftClosingsCsv}
+              disabled={shiftClosings.length === 0}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+            >
+              <Download className="w-3 h-3" />
+              Xuất CSV
+            </button>
           </div>
           <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
             {shiftClosings.length === 0 ? (
               <p className="py-10 px-4 text-center text-xs text-slate-500">
-                Chưa có biên bản chốt ca nào. Cuối ngày bạn bấm &ldquo;Kiểm két &amp; Chốt ca&rdquo; để đối soát tiền mặt thực tế.
+                Chưa có biên bản chốt ca nào. Cuối ngày bạn bấm &ldquo;Kiểm két&rdquo; để đối soát tiền mặt thực tế.
               </p>
             ) : (
               shiftClosings.map((sc) => (
@@ -803,18 +964,22 @@ export function CashbookView({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
-              <h3 className="text-sm font-semibold text-slate-900">Kiểm két &amp; Chốt ca bán hàng</h3>
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
+              <h3 className="text-sm font-semibold text-slate-900">Kiểm két bán hàng</h3>
               <button
                 type="button"
-                onClick={() => setCloseShiftOpen(false)}
+                onClick={() => {
+                  setShowDenomCounter(false);
+                  setDenomCounts({});
+                  setCloseShiftOpen(false);
+                }}
                 className="p-1 text-slate-500 hover:text-slate-900"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleConfirmCloseShift} className="p-5 space-y-4">
+            <form onSubmit={handleConfirmCloseShift} className="p-5 space-y-4 overflow-y-auto">
               <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 space-y-1.5 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Tiền mặt đầu ca</span>
@@ -852,11 +1017,72 @@ export function CashbookView({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Số tiền mặt đếm thực tế trong két (đ)
-                </label>
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="actual-cash-input"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Số tiền mặt đếm thực tế trong két (đ)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowDenomCounter((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline whitespace-nowrap"
+                  >
+                    <Banknote className="w-3.5 h-3.5" />
+                    {showDenomCounter ? 'Ẩn đếm mệnh giá' : 'Đếm theo mệnh giá tờ tiền'}
+                  </button>
+                </div>
+
+                {showDenomCounter && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-slate-700">
+                        Nhập số tờ (500k → 1k):{' '}
+                        <strong className="font-mono-tabular text-teal-700">
+                          {formatVND(countedDenomTotal)}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleResetDenoms}
+                        className="text-slate-500 hover:text-red-600 font-medium"
+                      >
+                        Xoá đếm
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {VND_DENOMINATIONS.map((denom) => {
+                        const qty = denomCounts[denom] ?? '';
+                        return (
+                          <label
+                            key={denom}
+                            className="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded px-2 py-1"
+                          >
+                            <span className="text-[11px] font-mono-tabular font-medium text-slate-600 shrink-0">
+                              {denom / 1000}k
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              inputMode="numeric"
+                              value={qty}
+                              onChange={(e) => handleDenomChange(denom, e.target.value)}
+                              placeholder="0"
+                              aria-label={`Số tờ ${denom.toLocaleString('vi-VN')} đồng`}
+                              className="w-14 text-right text-xs font-mono-tabular font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600 rounded px-1"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <input
+                  id="actual-cash-input"
                   type="number"
                   min={0}
                   value={actualCashInput}
@@ -865,7 +1091,7 @@ export function CashbookView({
                   autoFocus
                 />
                 <p
-                  className={`text-xs font-mono-tabular mt-1.5 font-medium ${
+                  className={`text-xs font-mono-tabular font-medium ${
                     shiftDiff === 0
                       ? 'text-emerald-700'
                       : shiftDiff > 0
@@ -903,7 +1129,11 @@ export function CashbookView({
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setCloseShiftOpen(false)}
+                  onClick={() => {
+                    setShowDenomCounter(false);
+                    setDenomCounts({});
+                    setCloseShiftOpen(false);
+                  }}
                   className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
                 >
                   Huỷ

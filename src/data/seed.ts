@@ -1,4 +1,8 @@
 import {
+  CafeCategory,
+  CafeMenuItem,
+  CafeTable,
+  CafeTopping,
   CashbookEntry,
   Customer,
   DebtTransaction,
@@ -41,6 +45,7 @@ export const SEED_SETTINGS: StoreSettings = {
   ],
   defaultBankAccountId: 'bank-vcb-1',
   openingCash: 1000000,
+  cafeEnabled: false,
   githubRepo: DEFAULT_GITHUB_REPO,
   githubBranch: 'main',
 };
@@ -664,5 +669,54 @@ export const SEED_STAFF_MEMBERS: StaffMember[] = [
     active: true,
     createdAt: new Date(now - 10 * day).toISOString(),
   },
+];
+
+export const CAFE_CATEGORIES: CafeCategory[] = [
+  'Cà phê',
+  'Trà trái cây',
+  'Trà sữa',
+  'Nước ép / Sinh tố',
+  'Bánh ngọt',
+];
+
+export const CAFE_SUGAR_LEVELS = ['100%', '70%', '50%', '30%', 'Không đường'] as const;
+export const CAFE_ICE_LEVELS = ['Đá chung', 'Ít đá', 'Nhiều đá', 'Không đá / Nóng', 'Đá riêng'] as const;
+
+export const SEED_CAFE_TOPPINGS: CafeTopping[] = [
+  { id: 'top-1', name: 'Trân châu đen', price: 5000, costPrice: 1500 },
+  { id: 'top-2', name: 'Kem phô mai', price: 8000, costPrice: 3000 },
+  { id: 'top-3', name: 'Thạch dừa', price: 5000, costPrice: 1500 },
+  { id: 'top-4', name: 'Đào miếng', price: 7000, costPrice: 2800 },
+  { id: 'top-5', name: 'Thêm shot Espresso', price: 10000, costPrice: 4000 },
+];
+
+export const SEED_CAFE_MENU: CafeMenuItem[] = [
+  { id: 'cf-1', name: 'Cà phê đen đá', category: 'Cà phê', basePrice: 18000, costPrice: 6000, sizeMExtra: 4000, sizeLExtra: 8000, available: true, isBestSeller: true },
+  { id: 'cf-2', name: 'Cà phê sữa đá', category: 'Cà phê', basePrice: 22000, costPrice: 7500, sizeMExtra: 4000, sizeLExtra: 8000, available: true, isBestSeller: true },
+  { id: 'cf-3', name: 'Bạc xỉu đá', category: 'Cà phê', basePrice: 25000, costPrice: 8500, sizeMExtra: 5000, sizeLExtra: 9000, available: true },
+  { id: 'cf-4', name: 'Cà phê muối', category: 'Cà phê', basePrice: 29000, costPrice: 10000, sizeMExtra: 5000, sizeLExtra: 10000, available: true, isBestSeller: true },
+  { id: 'cf-5', name: 'Americano đá', category: 'Cà phê', basePrice: 28000, costPrice: 8000, sizeMExtra: 5000, sizeLExtra: 10000, available: true },
+  { id: 'cf-6', name: 'Trà đào cam sả', category: 'Trà trái cây', basePrice: 30000, costPrice: 10500, sizeMExtra: 5000, sizeLExtra: 10000, available: true, isBestSeller: true },
+  { id: 'cf-7', name: 'Trà vải hoa hồng', category: 'Trà trái cây', basePrice: 30000, costPrice: 10500, sizeMExtra: 5000, sizeLExtra: 10000, available: true },
+  { id: 'cf-8', name: 'Trà chanh giã tay', category: 'Trà trái cây', basePrice: 22000, costPrice: 6500, sizeMExtra: 4000, sizeLExtra: 8000, available: true },
+  { id: 'cf-9', name: 'Trà sữa truyền thống', category: 'Trà sữa', basePrice: 25000, costPrice: 8000, sizeMExtra: 5000, sizeLExtra: 10000, available: true },
+  { id: 'cf-10', name: 'Matcha Latte', category: 'Trà sữa', basePrice: 35000, costPrice: 13000, sizeMExtra: 5000, sizeLExtra: 10000, available: true, isBestSeller: true },
+  { id: 'cf-11', name: 'Nước cam ép tươi', category: 'Nước ép / Sinh tố', basePrice: 28000, costPrice: 11000, sizeMExtra: 5000, sizeLExtra: 10000, available: true },
+  { id: 'cf-12', name: 'Sinh tố bơ sáp', category: 'Nước ép / Sinh tố', basePrice: 35000, costPrice: 14000, sizeMExtra: 6000, sizeLExtra: 12000, available: true },
+  { id: 'cf-13', name: 'Bánh sừng bò (Croissant)', category: 'Bánh ngọt', basePrice: 22000, costPrice: 11000, sizeMExtra: 0, sizeLExtra: 0, available: true },
+  { id: 'cf-14', name: 'Bánh Tiramisu hộp nhỏ', category: 'Bánh ngọt', basePrice: 32000, costPrice: 16000, sizeMExtra: 0, sizeLExtra: 0, available: true },
+];
+
+export const SEED_CAFE_TABLES: CafeTable[] = [
+  { id: 'tb-takeaway', name: 'Mang đi', area: 'Quầy', seats: 0 },
+  { id: 'tb-01', name: 'Bàn 01', area: 'Trong nhà', seats: 2 },
+  { id: 'tb-02', name: 'Bàn 02', area: 'Trong nhà', seats: 4 },
+  { id: 'tb-03', name: 'Bàn 03', area: 'Trong nhà', seats: 4 },
+  { id: 'tb-04', name: 'Bàn 04', area: 'Trong nhà', seats: 4 },
+  { id: 'tb-05', name: 'Bàn 05', area: 'Trong nhà', seats: 6 },
+  { id: 'tb-06', name: 'Bàn 06', area: 'Sân vườn', seats: 4 },
+  { id: 'tb-07', name: 'Bàn 07', area: 'Sân vườn', seats: 4 },
+  { id: 'tb-08', name: 'Bàn 08', area: 'Sân vườn', seats: 6 },
+  { id: 'tb-vip', name: 'Bàn VIP', area: 'Phòng lạnh', seats: 8 },
 ];
 

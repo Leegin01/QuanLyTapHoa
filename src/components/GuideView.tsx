@@ -78,6 +78,7 @@ export function GuideView({
         tips: [
           'Mọi dữ liệu được lưu tự động trên trình duyệt hiện tại ngay sau mỗi thao tác.',
           'Nên cấu hình đúng ngân hàng trước khi dùng chức năng thanh toán Chuyển khoản.',
+          'Tính năng Quán cà phê mặc định sẽ ẩn; Chủ cửa hàng (Admin) bật hoặc tắt trong mục Báo cáo & Cài đặt.',
         ],
         actionLabel: 'Mở Cài đặt cửa hàng',
         onAction: () => onNavigate('reports'),
@@ -113,7 +114,6 @@ export function GuideView({
           'Tạo mã VietQR chuẩn NAPAS tự động điền đúng số tiền và nội dung đơn hàng, kết hợp loa tự động phát chuông Ting-Ting và đọc to số tiền tiếng Việt.',
         steps: [
           'Ở quầy bán hàng, chọn phương thức thanh toán "Chuyển khoản". Mã VietQR đúng tổng tiền đơn hàng hiển thị ngay trên màn hình.',
-          'Nếu khách muốn quét trước khi bạn bấm chốt đơn, bấm nút "In phiếu QR" hoặc bấm "Đọc loa" để phát âm báo số tiền cần chuyển.',
           'Khi bấm chốt đơn (hoặc thu nợ khách hàng), Loa thông báo tự động phát "Ting-Ting" và đọc to "Đã nhận thanh toán ... đồng" qua loa máy tính, Bluetooth hoặc Loa Wi-Fi / LAN.',
         ],
         tips: [
@@ -191,7 +191,7 @@ export function GuideView({
         steps: [
           'Vào "Sổ quỹ Thu-Chi" · Thiết lập "Tiền mặt đầu ca" khớp với tiền lẻ chuẩn bị sẵn trong két.',
           'Trong ngày, bấm "Lập phiếu chi" để ghi tiền mua túi nilon, đá lạnh, tiền điện nước, tiền ship hoặc nhập hàng trả tiền mặt.',
-          'Cuối ngày, bấm "Check-out & Chốt ca" (hoặc "Kiểm két & Chốt ca"), đếm tiền mặt thực tế trong két và nhập vào ô kiểm đếm.',
+          'Cuối ngày, bấm "Check-out & Chốt ca" (hoặc "Kiểm két"), đếm tiền mặt thực tế trong két và nhập vào ô kiểm đếm.',
           'Hệ thống đối chiếu tự động với doanh thu tiền mặt + thu nợ tiền mặt - chi tiền mặt để báo Khớp quỹ, Thừa hoặc Thiếu, rồi chuyển số dư thực tế làm tiền đầu ca tiếp theo.',
         ],
         tips: [

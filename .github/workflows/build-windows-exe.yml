@@ -50,9 +50,23 @@ jobs:
           npm run build
           npm run build:server
 
+      - name: Detect signing configuration
+        id: sign_cfg
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+        run: |
+          $hasAzure = (-not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)) -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID)) -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_SECRET))
+          $hasCsc = -not [string]::IsNullOrWhiteSpace($env:CSC_LINK)
+          "has_azure=$($hasAzure.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "has_csc=$($hasCsc.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Prepare Individual Authenticode Certificate (if no commercial cert secret is set)
         id: ind_cert
-        if: ${{ secrets.AZURE_TENANT_ID == '' && secrets.CSC_LINK == '' && (github.event_name != 'workflow_dispatch' || inputs.enable_test_self_sign) }}
+        if: steps.sign_cfg.outputs.has_azure != 'true' && steps.sign_cfg.outputs.has_csc != 'true' && (github.event_name != 'workflow_dispatch' || inputs.enable_test_self_sign)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path "./release" -Force | Out-Null
@@ -67,11 +81,11 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.CSC_LINK != '' && secrets.CSC_LINK || steps.ind_cert.outputs.pfx_path }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD != '' && secrets.CSC_KEY_PASSWORD || steps.ind_cert.outputs.pfx_pass }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (secrets.CSC_LINK != '' || steps.ind_cert.outputs.pfx_path != '') && 'true' || 'false' }}
-        run: npx electron-builder --config electron-builder.yml --win
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (steps.sign_cfg.outputs.has_csc == 'true' || steps.ind_cert.outputs.pfx_path != '') && 'true' || 'false' }}
+        run: npx electron-builder --config electron-builder.yml --win --publish never
 
       - name: Sign with Azure Trusted Signing (if configured)
-        if: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' }}
+        if: steps.sign_cfg.outputs.has_azure == 'true'
         uses: azure/trusted-signing-action@v0.5.10
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}

@@ -6,6 +6,7 @@ import {
   BookUser,
   CheckCircle2,
   Clock,
+  Coffee,
   FileCheck2,
   LogOut,
   Menu,
@@ -47,6 +48,9 @@ import {
   resolveSidebarDragState,
 } from './utils/sidebarLayout';
 
+const CafeView = lazy(() =>
+  import('./components/CafeView').then((m) => ({ default: m.CafeView }))
+);
 const CameraScannerModal = lazy(() =>
   import('./components/CameraScannerModal').then((m) => ({ default: m.CameraScannerModal }))
 );
@@ -71,9 +75,6 @@ const ReportsView = lazy(() =>
 const StaffShiftView = lazy(() =>
   import('./components/StaffShiftView').then((m) => ({ default: m.StaffShiftView }))
 );
-const WindowsUpdateModal = lazy(() =>
-  import('./components/WindowsUpdateModal').then((m) => ({ default: m.WindowsUpdateModal }))
-);
 
 function ViewLoadingFallback() {
   return (
@@ -90,6 +91,7 @@ const NAV_ITEMS: Array<{
   perm?: StaffPermission;
 }> = [
   { id: 'pos', label: 'Bán hàng', icon: ShoppingCart, perm: 'pos' },
+  { id: 'cafe', label: 'Quán cà phê', icon: Coffee, perm: 'pos' },
   { id: 'inventory', label: 'Kho hàng', icon: Package, perm: 'inventory' },
   { id: 'invoices', label: 'Hoá đơn', icon: ReceiptText, perm: 'pos' },
   { id: 'einvoice', label: 'Hoá đơn điện tử', icon: FileCheck2, perm: 'einvoice' },
@@ -102,6 +104,7 @@ const NAV_ITEMS: Array<{
 
 const VIEW_TITLES: Record<ActiveView, string> = {
   pos: 'Quầy bán hàng nhanh',
+  cafe: 'Quầy bán quán cà phê',
   inventory: 'Quản lý kho hàng',
   invoices: 'Lịch sử hoá đơn',
   einvoice: 'Kết nối hoá đơn điện tử',
@@ -165,8 +168,17 @@ export function App() {
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [operatorModalOpen, setOperatorModalOpen] = useState(false);
-  const [windowsModalOpen, setWindowsModalOpen] = useState(false);
   const [exeUpdaterState, setExeUpdaterState] = useState<DesktopUpdaterState | null>(null);
+  const [systemUpdateState, setSystemUpdateState] = useState<{
+    phase: 'idle' | 'checking' | 'downloading' | 'installing' | 'success' | 'up-to-date' | 'error';
+    message?: string | null;
+    progressPercent?: number;
+    transferredBytes?: number;
+    totalBytes?: number;
+    downloadUrl?: string | null;
+    downloadName?: string | null;
+  }>({ phase: 'idle' });
+  const updatingLockRef = useRef(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [adminEnvToken, setAdminEnvToken] = useState<string | null>(null);
   const [inventoryAlertSeed, setInventoryAlertSeed] = useState<{
@@ -257,8 +269,6 @@ export function App() {
           setCameraModalOpen(false);
         } else if (hardwareModalOpen) {
           setHardwareModalOpen(false);
-        } else if (windowsModalOpen) {
-          setWindowsModalOpen(false);
         } else if (operatorModalOpen) {
           setOperatorModalOpen(false);
         } else if (resetModalOpen) {
@@ -279,7 +289,6 @@ export function App() {
     commandPaletteOpen,
     cameraModalOpen,
     hardwareModalOpen,
-    windowsModalOpen,
     operatorModalOpen,
     resetModalOpen,
     transferQrSlip,
@@ -370,13 +379,163 @@ export function App() {
         // ignore startup state errors
       });
     const unsubscribe = updater.onStateChange((next) => {
-      if (!cancelled) setExeUpdaterState(next);
+      if (cancelled) return;
+      setExeUpdaterState(next);
+      if (next.status === 'downloading') {
+        setSystemUpdateState({
+          phase: 'downloading',
+          message: next.message || `Đang tải bản cập nhật v${next.availableVersion || ''}...`,
+          progressPercent: next.progress?.percent ?? 0,
+          transferredBytes: next.progress?.transferred ?? 0,
+          totalBytes: next.progress?.total ?? 0,
+        });
+      } else if (next.status === 'installing') {
+        setSystemUpdateState({
+          phase: 'installing',
+          message: next.message || 'Đang cài đặt bản mới và khởi động lại phần mềm...',
+        });
+      }
     });
     return () => {
       cancelled = true;
       unsubscribe();
     };
   }, []);
+
+  const handleOneClickSystemUpdate = useCallback(async () => {
+    if (updatingLockRef.current) return;
+    if (!store.hasPermission('reports')) {
+      showNotice('Chỉ Chủ cửa hàng / Quản lý mới được cập nhật hệ thống.', 3200);
+      return;
+    }
+
+    updatingLockRef.current = true;
+    setSystemUpdateState({
+      phase: 'checking',
+      message: 'Đang kiểm tra bản cập nhật mới từ GitHub...',
+    });
+
+    const updater = typeof window !== 'undefined' ? window.desktopRuntime?.updater : undefined;
+
+    try {
+      // 1. Electron Windows (.exe): fully automatic check -> download -> SHA verify -> backup -> silent install & restart
+      if (updater) {
+        const checked = await updater.check();
+        setExeUpdaterState(checked);
+
+        if (checked.status === 'error') {
+          const msg = checked.error || 'Không kiểm tra được bản cập nhật từ GitHub.';
+          setSystemUpdateState({ phase: 'error', message: msg });
+          showNotice(msg, 4500);
+          return;
+        }
+        if (checked.status === 'up-to-date') {
+          const msg =
+            checked.message || `Phần mềm đang ở phiên bản mới nhất (v${checked.currentVersion}).`;
+          setSystemUpdateState({ phase: 'up-to-date', message: msg });
+          showNotice(msg, 3500);
+          return;
+        }
+
+        let readyState = checked;
+        if (checked.status === 'available') {
+          setSystemUpdateState({
+            phase: 'downloading',
+            message: `Đang tự động tải bản mới v${checked.availableVersion || ''}...`,
+            progressPercent: 0,
+            transferredBytes: 0,
+            totalBytes: checked.assetSize ?? 0,
+          });
+          readyState = await updater.download();
+          setExeUpdaterState(readyState);
+        }
+
+        if (readyState.status === 'error') {
+          const msg = readyState.error || 'Tải bản cập nhật thất bại.';
+          setSystemUpdateState({ phase: 'error', message: msg });
+          showNotice(msg, 4500);
+          return;
+        }
+
+        if (readyState.status === 'ready') {
+          setSystemUpdateState({
+            phase: 'installing',
+            message: readyState.isPortable
+              ? 'Đã sao lưu dữ liệu và mở thư mục chứa tệp .exe mới.'
+              : 'Đã xác minh an toàn — đang sao lưu dữ liệu, cài bản mới và khởi động lại...',
+          });
+          const installRes = await updater.installAndRestart();
+          if (!installRes.ok) {
+            const msg = installRes.error || 'Không thể khởi chạy bộ cài cập nhật.';
+            setSystemUpdateState({ phase: 'error', message: msg });
+            showNotice(msg, 4500);
+          } else if (installRes.portable) {
+            const msg =
+              installRes.message ||
+              'Đã tải tệp Portable mới và mở thư mục — hãy đóng app và thay thế tệp cũ.';
+            setSystemUpdateState({ phase: 'success', message: msg });
+            showNotice(msg, 6000);
+          } else {
+            showNotice(
+              installRes.message || 'Đang cài bản cập nhật mới và khởi động lại phần mềm...',
+              5000
+            );
+          }
+        }
+        return;
+      }
+
+      // 2. Web browser mode: directly query latest .exe on GitHub and start download immediately (no modal!)
+      const repo = store.settings.githubRepo?.trim() || 'Leegin01/QuanLyTapHoa';
+      const resp = await fetch('/api/system/github-latest-exe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        downloadUrl?: string | null;
+        fileName?: string | null;
+        tagName?: string | null;
+        message?: string;
+      };
+
+      if (!resp.ok || !data.ok || !data.downloadUrl) {
+        const msg =
+          data.message || 'Chưa tìm thấy tệp cài đặt .exe mới trên kho GitHub của bạn.';
+        setSystemUpdateState({ phase: 'error', message: msg });
+        showNotice(msg, 4500);
+        return;
+      }
+
+      // Trigger direct download via temporary anchor (no modal, no window.open)
+      const anchor = document.createElement('a');
+      anchor.href = data.downloadUrl;
+      if (data.fileName) anchor.download = data.fileName;
+      anchor.rel = 'noopener noreferrer';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+
+      const msg =
+        data.message ||
+        `Đang tải ${data.fileName || 'bộ cài Windows (.exe)'} từ kho GitHub...`;
+      setSystemUpdateState({
+        phase: 'success',
+        message: msg,
+        downloadUrl: data.downloadUrl,
+        downloadName: data.fileName || 'QuanLyTapHoa-Setup.exe',
+      });
+      showNotice(msg, 5000);
+    } catch {
+      const msg = 'Không thể kết nối tới GitHub để tải bản cập nhật. Hãy kiểm tra mạng Internet.';
+      setSystemUpdateState({ phase: 'error', message: msg });
+      showNotice(msg, 4500);
+    } finally {
+      updatingLockRef.current = false;
+    }
+  }, [store, showNotice]);
 
   const handleLogout = useCallback(() => {
     try {
@@ -394,7 +553,6 @@ export function App() {
     setCameraModalOpen(false);
     setResetModalOpen(false);
     setOperatorModalOpen(false);
-    setWindowsModalOpen(false);
     setExternalScanNotice('');
   }, [revokeAdminEnvSession]);
 
@@ -497,18 +655,22 @@ export function App() {
     onGlobalBarcodeScan: handleGlobalBarcodeScan,
     storeName: store.settings.storeName,
   });
-  const pwa = usePWAInstall();
+  usePWAInstall();
   const isOnline = useOnlineStatus();
+
+  const cafeEnabled = Boolean(store.settings.cafeEnabled);
 
   const visibleNavItems = useMemo(
     () =>
-      NAV_ITEMS.filter(
-        (item) =>
+      NAV_ITEMS.filter((item) => {
+        if (item.id === 'cafe' && !cafeEnabled) return false;
+        return (
           !item.perm ||
           store.currentStaff.role === 'owner' ||
           store.currentStaff.permissions.includes(item.perm)
-      ),
-    [store.currentStaff]
+        );
+      }),
+    [store.currentStaff, cafeEnabled]
   );
 
   useEffect(() => {
@@ -522,6 +684,10 @@ export function App() {
     () => store.products.filter((p) => p.stock <= p.minStock).length,
     [store.products]
   );
+  const cafeOccupiedCount = useMemo(
+    () => store.cafeTables.filter((t) => Boolean(store.cafeOrders[t.id]?.lines.length)).length,
+    [store.cafeTables, store.cafeOrders]
+  );
   const selectedReceipt: Invoice | null = selectedReceiptId
     ? store.invoices.find((i) => i.id === selectedReceiptId) ?? null
     : null;
@@ -532,6 +698,10 @@ export function App() {
   };
 
   const handleSelectView = (view: ActiveView) => {
+    if (view === 'cafe' && !cafeEnabled) {
+      showNotice('Tính năng Quán cà phê đang tắt. Admin có thể bật trong Báo cáo & Cài đặt.', 3200);
+      return;
+    }
     const targetNav = NAV_ITEMS.find((n) => n.id === view);
     if (targetNav?.perm && !store.hasPermission(targetNav.perm)) {
       showNotice('Tài khoản hiện tại chưa được cấp quyền truy cập mục này.', 2800);
@@ -726,7 +896,7 @@ export function App() {
   const effectiveSidebarWidth = sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth;
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+    <div className="min-h-[100dvh] flex bg-slate-50 text-slate-900 overflow-x-clip">
       {/* Desktop Collapsible & Resizable Sidebar */}
       <aside
         aria-label="Thanh menu điều hướng"
@@ -820,6 +990,17 @@ export function App() {
                     }
                   >
                     {lowStockCount}
+                  </span>
+                )}
+                {item.id === 'cafe' && cafeOccupiedCount > 0 && (
+                  <span
+                    className={
+                      sidebarCollapsed
+                        ? 'absolute top-1 right-1 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-teal-100 font-mono-tabular text-[10px] text-teal-800 font-semibold'
+                        : 'font-mono-tabular text-xs text-teal-700 font-semibold shrink-0 ml-2'
+                    }
+                  >
+                    {cafeOccupiedCount}
                   </span>
                 )}
               </button>
@@ -939,7 +1120,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden shrink-0 p-1.5 text-slate-600 hover:text-slate-900 rounded-md"
+              className="md:hidden shrink-0 min-w-[38px] min-h-[38px] flex items-center justify-center p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md"
               aria-label="Mở menu"
             >
               <Menu className="w-5 h-5" />
@@ -1023,7 +1204,7 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-4 overflow-x-auto">
+        <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4 overflow-x-clip safe-pb">
           {store.storageWarning && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2 text-xs text-amber-900">
@@ -1143,7 +1324,6 @@ export function App() {
                   cameraModalOpen ||
                   resetModalOpen ||
                   operatorModalOpen ||
-                  windowsModalOpen ||
                   commandPaletteOpen
               )}
               hideCameraScanner={devices.shouldHideCameraScanner}
@@ -1155,6 +1335,31 @@ export function App() {
               onCheckPayOSStatus={devices.checkPayOSOrderStatus}
               onOpenPayOSSetup={() => openHardwareModal('speaker')}
             />
+          )}
+
+          {activeView === 'cafe' && cafeEnabled && (
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <CafeView
+                key={`cafe-${resetEpoch}`}
+                menu={store.cafeMenu}
+                toppings={store.cafeToppings}
+                tables={store.cafeTables}
+                orders={store.cafeOrders}
+                customers={store.customers}
+                onAddMenuItem={store.addCafeMenuItem}
+                onUpdateMenuItem={store.updateCafeMenuItem}
+                onDeleteMenuItem={store.deleteCafeMenuItem}
+                onAddTopping={store.addCafeTopping}
+                onDeleteTopping={store.deleteCafeTopping}
+                onAddTable={store.addCafeTable}
+                onRemoveTable={store.removeCafeTable}
+                onUpsertOrder={store.upsertCafeTableOrder}
+                onClearOrder={store.clearCafeTableOrder}
+                onMoveOrMergeTable={store.moveOrMergeCafeTable}
+                onCheckout={store.completeCafeCheckout}
+                onReceiptCreated={handleReceiptCreated}
+              />
+            </Suspense>
           )}
 
           {activeView === 'inventory' && (
@@ -1323,7 +1528,7 @@ export function App() {
                 onOpenHardwareModal={() => openHardwareModal('receipt')}
                 printerLabel={devices.printerLabel}
                 printerConnected={devices.printerConnected}
-                onOpenWindowsUpdateModal={() => setWindowsModalOpen(true)}
+                onOpenWindowsUpdateModal={() => void handleOneClickSystemUpdate()}
                 localStorageMeta={store.localStorageMeta}
                 onLinkWindowsFolder={store.linkWindowsBackupFolder}
                 onUnlinkWindowsFolder={store.unlinkWindowsBackupFolder}
@@ -1338,6 +1543,7 @@ export function App() {
                   handleSelectView('credit');
                 }}
                 isAdmin={isAdmin}
+                cafeOccupiedCount={cafeOccupiedCount}
                 adminEnvToken={adminEnvToken}
                 onAdminEnvTokenChange={setAdminEnvToken}
                 hasExeUpdate={Boolean(
@@ -1345,6 +1551,7 @@ export function App() {
                     (exeUpdaterState.status === 'available' || exeUpdaterState.status === 'ready')
                 )}
                 exeUpdateVersion={exeUpdaterState?.availableVersion ?? null}
+                systemUpdateState={systemUpdateState}
               />
             </Suspense>
           )}
@@ -1497,23 +1704,6 @@ export function App() {
         </Suspense>
       )}
 
-      {windowsModalOpen && (
-        <Suspense fallback={null}>
-          <WindowsUpdateModal
-            key={`win-upd-${windowsModalOpen}`}
-            isOpen={windowsModalOpen}
-            onClose={() => setWindowsModalOpen(false)}
-            canUpdateSystem={store.hasPermission('reports')}
-            isAdmin={isAdmin}
-            adminEnvToken={adminEnvToken}
-            settings={store.settings}
-            onUpdateSettings={store.updateSettings}
-            onRefreshServiceWorker={pwa.refreshServiceWorker}
-            exeUpdaterState={exeUpdaterState}
-          />
-        </Suspense>
-      )}
-
       <CommandPalette
         isOpen={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
@@ -1537,7 +1727,7 @@ export function App() {
           setSelectedReceiptId(invoiceId);
         }}
         onOpenHardware={() => openHardwareModal('receipt')}
-        onOpenUpdateModal={() => setWindowsModalOpen(true)}
+        onOpenUpdateModal={() => void handleOneClickSystemUpdate()}
       />
 
       <OfflineIndicator isOnline={isOnline} />

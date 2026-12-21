@@ -3,6 +3,9 @@ import {
   ALL_STAFF_PERMISSIONS,
   DEFAULT_GITHUB_REPO,
   ROLE_DEFAULT_PERMISSIONS,
+  SEED_CAFE_MENU,
+  SEED_CAFE_TABLES,
+  SEED_CAFE_TOPPINGS,
   SEED_CASHBOOK_ENTRIES,
   SEED_CUSTOMERS,
   SEED_DEBT_TRANSACTIONS,
@@ -18,6 +21,18 @@ import {
 } from '../data/seed';
 import {
   ActiveShift,
+  CafeBarTicket,
+  CafeBarTicketItem,
+  CafeBarTicketStatus,
+  CafeCategory,
+  CafeDeliveryChannel,
+  CafeMenuItem,
+  CafeOrderLine,
+  CafeOrderType,
+  CafeTable,
+  CafeTableOrder,
+  CafeTableReservation,
+  CafeTopping,
   CartItem,
   CashbookEntry,
   Customer,
@@ -40,6 +55,16 @@ import {
   StoreBankAccount,
   StoreSettings,
 } from '../types/store';
+import {
+  computeCafeFullTotals,
+  formatCafeInvoiceItems,
+  getCafeDeliveryChannelLabel,
+  getCafeOrderTypeLabel,
+  getCafeUnsentDelta,
+  markCafeLinesAsSent,
+  mergeCafeTableLines,
+  splitCafeOrderLines,
+} from '../utils/cafeHelpers';
 import { getPaymentMethodLabel } from '../utils/format';
 import { hashStaffPin, isValidPinInput, verifyStaffPin } from '../utils/pinHash';
 import {
@@ -73,6 +98,11 @@ export interface PersistedState {
   activeShift: ActiveShift | null;
   settings: StoreSettings;
   eInvoiceConfig: EInvoiceConfig;
+  cafeMenu: CafeMenuItem[];
+  cafeToppings: CafeTopping[];
+  cafeTables: CafeTable[];
+  cafeOrders: Record<string, CafeTableOrder>;
+  cafeBarTickets?: CafeBarTicket[];
 }
 
 let seqCounter = 0;
@@ -386,6 +416,7 @@ function buildSanitizedState(
         bankAccounts: normalizedAccounts,
         defaultBankAccountId: primaryAcc?.id ?? rawSettings.defaultBankAccountId,
         openingCash: nonNegNum(rawSettings.openingCash, SEED_SETTINGS.openingCash),
+        cafeEnabled: rawSettings.cafeEnabled === true,
         githubRepo:
           typeof rawSettings.githubRepo === 'string' && rawSettings.githubRepo.trim()
             ? rawSettings.githubRepo.trim()
@@ -411,6 +442,31 @@ function buildSanitizedState(
           ? Math.floor(parsed.eInvoiceConfig.startingNumber)
           : SEED_EINVOICE_CONFIG.startingNumber,
     },
+    cafeMenu:
+      Array.isArray(parsed.cafeMenu) && parsed.cafeMenu.length > 0
+        ? sanitizeArray<CafeMenuItem>(parsed.cafeMenu, 'id')
+        : fallbackToSeeds
+          ? SEED_CAFE_MENU
+          : [],
+    cafeToppings:
+      Array.isArray(parsed.cafeToppings)
+        ? sanitizeArray<CafeTopping>(parsed.cafeToppings, 'id')
+        : fallbackToSeeds
+          ? SEED_CAFE_TOPPINGS
+          : [],
+    cafeTables:
+      Array.isArray(parsed.cafeTables) && parsed.cafeTables.length > 0
+        ? sanitizeArray<CafeTable>(parsed.cafeTables, 'id')
+        : fallbackToSeeds
+          ? SEED_CAFE_TABLES
+          : [{ id: 'tb-takeaway', name: 'Mang đi', area: 'Quầy' }],
+    cafeOrders:
+      parsed.cafeOrders && typeof parsed.cafeOrders === 'object' && !Array.isArray(parsed.cafeOrders)
+        ? (parsed.cafeOrders as Record<string, CafeTableOrder>)
+        : {},
+    cafeBarTickets: Array.isArray(parsed.cafeBarTickets)
+      ? sanitizeArray<CafeBarTicket>(parsed.cafeBarTickets, 'id')
+      : [],
   };
 }
 
@@ -430,6 +486,11 @@ function createDemoState(): PersistedState {
     activeShift: null,
     settings: SEED_SETTINGS,
     eInvoiceConfig: SEED_EINVOICE_CONFIG,
+    cafeMenu: SEED_CAFE_MENU,
+    cafeToppings: SEED_CAFE_TOPPINGS,
+    cafeTables: SEED_CAFE_TABLES,
+    cafeOrders: {},
+    cafeBarTickets: [],
   };
 }
 
@@ -467,6 +528,7 @@ function createBlankState(): PersistedState {
       bankAccounts: [],
       defaultBankAccountId: undefined,
       openingCash: 0,
+      cafeEnabled: false,
       githubRepo: DEFAULT_GITHUB_REPO,
       githubBranch: 'main',
     },
@@ -478,6 +540,11 @@ function createBlankState(): PersistedState {
       startingNumber: 1,
       autoIssueOnCheckout: false,
     },
+    cafeMenu: [],
+    cafeToppings: [],
+    cafeTables: [{ id: 'tb-takeaway', name: 'Mang đi', area: 'Quầy', seats: 0 }],
+    cafeOrders: {},
+    cafeBarTickets: [],
   };
 }
 
@@ -1131,7 +1198,7 @@ export function useStoreState() {
     setState((prev) => {
       const deductedByProduct = new Map<string, number>();
       for (const line of invoiceItems) {
-        if (line.productId.startsWith('custom-')) continue;
+        if (line.productId.startsWith('custom-') || line.productId.startsWith('cafe-')) continue;
         const base = line.baseQuantity ?? line.quantity;
         deductedByProduct.set(line.productId, (deductedByProduct.get(line.productId) ?? 0) + base);
       }
@@ -1339,7 +1406,7 @@ export function useStoreState() {
 
       const restoreMap = new Map<string, number>();
       for (const line of target.items) {
-        if (line.productId.startsWith('custom-')) continue;
+        if (line.productId.startsWith('custom-') || line.productId.startsWith('cafe-')) continue;
         const base = line.baseQuantity ?? line.quantity;
         restoreMap.set(line.productId, (restoreMap.get(line.productId) ?? 0) + base);
       }
@@ -2045,6 +2112,701 @@ export function useStoreState() {
     });
   };
 
+  // --- Café POS Actions ---
+  const addCafeMenuItem = (item: Omit<CafeMenuItem, 'id'>) => {
+    if (!staffHasPermission(stateRef.current, 'pos') && !staffHasPermission(stateRef.current, 'inventory')) return;
+    const newItem: CafeMenuItem = {
+      ...item,
+      id: uid('cf'),
+      name: item.name.trim(),
+      category: item.category as CafeCategory,
+      basePrice: Math.max(0, Math.round(finiteNum(item.basePrice, 0))),
+      costPrice: Math.max(0, Math.round(finiteNum(item.costPrice, 0))),
+      sizeMExtra: Math.max(0, Math.round(finiteNum(item.sizeMExtra, 0))),
+      sizeLExtra: Math.max(0, Math.round(finiteNum(item.sizeLExtra, 0))),
+      available: item.available !== false,
+    };
+    setState((prev) => {
+      const next = { ...prev, cafeMenu: [...prev.cafeMenu, newItem] };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const updateCafeMenuItem = (item: CafeMenuItem) => {
+    if (!staffHasPermission(stateRef.current, 'pos') && !staffHasPermission(stateRef.current, 'inventory')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        cafeMenu: prev.cafeMenu.map((m) =>
+          m.id === item.id
+            ? {
+                ...item,
+                name: item.name.trim(),
+                basePrice: Math.max(0, Math.round(finiteNum(item.basePrice, 0))),
+                costPrice: Math.max(0, Math.round(finiteNum(item.costPrice, 0))),
+                sizeMExtra: Math.max(0, Math.round(finiteNum(item.sizeMExtra, 0))),
+                sizeLExtra: Math.max(0, Math.round(finiteNum(item.sizeLExtra, 0))),
+              }
+            : m
+        ),
+      };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const deleteCafeMenuItem = (id: string) => {
+    if (!staffHasPermission(stateRef.current, 'pos') && !staffHasPermission(stateRef.current, 'inventory')) return;
+    setState((prev) => {
+      const next = { ...prev, cafeMenu: prev.cafeMenu.filter((m) => m.id !== id) };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const addCafeTopping = (topping: Omit<CafeTopping, 'id'>) => {
+    if (!staffHasPermission(stateRef.current, 'pos') && !staffHasPermission(stateRef.current, 'inventory')) return;
+    const newTop: CafeTopping = {
+      id: uid('top'),
+      name: topping.name.trim(),
+      price: Math.max(0, Math.round(finiteNum(topping.price, 0))),
+      costPrice: Math.max(0, Math.round(finiteNum(topping.costPrice, 0))),
+    };
+    setState((prev) => {
+      const next = { ...prev, cafeToppings: [...prev.cafeToppings, newTop] };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const updateCafeTopping = (topping: CafeTopping) => {
+    if (!staffHasPermission(stateRef.current, 'pos') && !staffHasPermission(stateRef.current, 'inventory')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        cafeToppings: prev.cafeToppings.map((t) =>
+          t.id === topping.id
+            ? {
+                ...t,
+                name: topping.name.trim() || t.name,
+                price: Math.max(0, Math.round(finiteNum(topping.price, 0))),
+                costPrice: Math.max(0, Math.round(finiteNum(topping.costPrice, 0))),
+              }
+            : t
+        ),
+      };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const deleteCafeTopping = (id: string) => {
+    if (!staffHasPermission(stateRef.current, 'pos') && !staffHasPermission(stateRef.current, 'inventory')) return;
+    setState((prev) => {
+      const next = { ...prev, cafeToppings: prev.cafeToppings.filter((t) => t.id !== id) };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const addCafeTable = (name: string, area: string, seats = 4) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const table: CafeTable = {
+      id: uid('tb'),
+      name: cleanName,
+      area: area.trim() || 'Trong nhà',
+      seats: Math.max(0, Math.floor(finiteNum(seats, 4))),
+    };
+    setState((prev) => {
+      const next = { ...prev, cafeTables: [...prev.cafeTables, table] };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const updateCafeTable = (table: Pick<CafeTable, 'id' | 'name' | 'area' | 'seats'>) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        cafeTables: prev.cafeTables.map((t) =>
+          t.id === table.id
+            ? {
+                ...t,
+                name: table.name.trim() || t.name,
+                area: table.area.trim() || t.area,
+                seats: Math.max(0, Math.floor(finiteNum(table.seats ?? t.seats ?? 4, 4))),
+              }
+            : t
+        ),
+      };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const setCafeTableReservation = (tableId: string, reservation: CafeTableReservation | null) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        cafeTables: prev.cafeTables.map((t) => (t.id === tableId ? { ...t, reservation } : t)),
+      };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const removeCafeTable = (id: string): { ok: boolean; message?: string } => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return { ok: false, message: 'Không có quyền thao tác.' };
+    const live = stateRef.current;
+    if (live.cafeTables.length <= 1) {
+      return { ok: false, message: 'Cần giữ lại ít nhất 1 bàn / quầy bán.' };
+    }
+    const existingOrder = live.cafeOrders[id];
+    if (existingOrder && existingOrder.lines.length > 0) {
+      return { ok: false, message: 'Bàn này đang có món chưa thanh toán. Hãy thanh toán hoặc chuyển bàn trước.' };
+    }
+    setState((prev) => {
+      const nextOrders = { ...prev.cafeOrders };
+      delete nextOrders[id];
+      const next = {
+        ...prev,
+        cafeTables: prev.cafeTables.filter((t) => t.id !== id),
+        cafeOrders: nextOrders,
+      };
+      stateRef.current = next;
+      return next;
+    });
+    return { ok: true };
+  };
+
+  const upsertCafeTableOrder = (
+    tableId: string,
+    updater: (prev: CafeTableOrder) => {
+      lines: CafeOrderLine[];
+      discount?: number;
+      customerId?: string;
+      note?: string;
+      orderType?: CafeOrderType;
+      guestCount?: number;
+      serviceChargePct?: number;
+      shippingFee?: number;
+      deliveryChannel?: CafeDeliveryChannel;
+      deliveryAddress?: string;
+      deliveryPhone?: string;
+    }
+  ) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    setState((prev) => {
+      const table = prev.cafeTables.find((t) => t.id === tableId);
+      const defaultOrderType: CafeOrderType =
+        table?.area.trim().toLowerCase() === 'quầy' ? 'takeaway' : 'dine_in';
+      const current: CafeTableOrder = prev.cafeOrders[tableId] ?? {
+        tableId,
+        lines: [],
+        discount: 0,
+        customerId: '',
+        note: '',
+        openedAt: new Date().toISOString(),
+        orderType: defaultOrderType,
+        guestCount: defaultOrderType === 'dine_in' ? 1 : 0,
+        serviceChargePct: 0,
+        shippingFee: 0,
+        deliveryChannel: 'self',
+        deliveryAddress: '',
+        deliveryPhone: '',
+      };
+      const updated = updater(current);
+      const nextOrders = { ...prev.cafeOrders };
+      if (updated.lines.length === 0) {
+        delete nextOrders[tableId];
+      } else {
+        nextOrders[tableId] = {
+          tableId,
+          lines: updated.lines,
+          discount: Math.max(0, Math.round(updated.discount ?? current.discount)),
+          customerId: updated.customerId ?? current.customerId,
+          note: updated.note ?? current.note,
+          openedAt: current.lines.length > 0 ? current.openedAt : new Date().toISOString(),
+          orderType: updated.orderType ?? current.orderType ?? defaultOrderType,
+          guestCount: Math.max(0, Math.floor(updated.guestCount ?? current.guestCount ?? 1)),
+          serviceChargePct: Math.min(50, Math.max(0, finiteNum(updated.serviceChargePct ?? current.serviceChargePct ?? 0, 0))),
+          shippingFee: Math.max(0, Math.round(finiteNum(updated.shippingFee ?? current.shippingFee ?? 0, 0))),
+          deliveryChannel: updated.deliveryChannel ?? current.deliveryChannel ?? 'self',
+          deliveryAddress: updated.deliveryAddress ?? current.deliveryAddress ?? '',
+          deliveryPhone: updated.deliveryPhone ?? current.deliveryPhone ?? '',
+        };
+      }
+      // Automatically clear reservation when order is opened on that table
+      const nextTables =
+        updated.lines.length > 0 && table?.reservation
+          ? prev.cafeTables.map((t) => (t.id === tableId ? { ...t, reservation: null } : t))
+          : prev.cafeTables;
+      const next = { ...prev, cafeTables: nextTables, cafeOrders: nextOrders };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const sendCafeOrderToBar = (tableId: string): CafeBarTicket | null => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return null;
+    const live = stateRef.current;
+    const order = live.cafeOrders[tableId];
+    if (!order || order.lines.length === 0) return null;
+    const delta = getCafeUnsentDelta(order.lines);
+    if (delta.items.length === 0) return null;
+
+    const table = live.cafeTables.find((t) => t.id === tableId);
+    const existingTickets = live.cafeBarTickets ?? [];
+    const code = nextSeqId('BAR', existingTickets.map((t) => t.code), 101);
+    const nowIso = new Date().toISOString();
+    const ticket: CafeBarTicket = {
+      id: uid('bar'),
+      code,
+      tableId,
+      tableName: table?.name || 'Mang đi',
+      orderType: order.orderType ?? (table?.area.trim().toLowerCase() === 'quầy' ? 'takeaway' : 'dine_in'),
+      note: order.note.trim(),
+      items: delta.items,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setState((prev) => {
+      const currOrder = prev.cafeOrders[tableId];
+      if (!currOrder) return prev;
+      const nextOrders = {
+        ...prev.cafeOrders,
+        [tableId]: {
+          ...currOrder,
+          lines: markCafeLinesAsSent(currOrder.lines),
+        },
+      };
+      const nextTickets = [ticket, ...(prev.cafeBarTickets ?? [])].slice(0, 120);
+      const next = { ...prev, cafeOrders: nextOrders, cafeBarTickets: nextTickets };
+      stateRef.current = next;
+      return next;
+    });
+
+    return ticket;
+  };
+
+  const recordCafeBarCancelTicket = (tableId: string, cancelledItem: CafeBarTicketItem) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    const live = stateRef.current;
+    const table = live.cafeTables.find((t) => t.id === tableId);
+    const existingTickets = live.cafeBarTickets ?? [];
+    const code = nextSeqId('HUY', existingTickets.map((t) => t.code), 101);
+    const nowIso = new Date().toISOString();
+    const ticket: CafeBarTicket = {
+      id: uid('bar'),
+      code,
+      tableId,
+      tableName: table?.name || 'Mang đi',
+      orderType: live.cafeOrders[tableId]?.orderType ?? 'dine_in',
+      note: 'Khách báo huỷ / giảm món đã gửi pha chế',
+      items: [{ ...cancelledItem, action: 'cancel', done: false }],
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setState((prev) => {
+      const nextTickets = [ticket, ...(prev.cafeBarTickets ?? [])].slice(0, 120);
+      const next = { ...prev, cafeBarTickets: nextTickets };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const updateCafeBarTicketStatus = (ticketId: string, status: CafeBarTicketStatus) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const nextTickets = (prev.cafeBarTickets ?? []).map((t) =>
+        t.id === ticketId
+          ? {
+              ...t,
+              status,
+              updatedAt: nowIso,
+              items: status === 'done' ? t.items.map((it) => ({ ...it, done: true })) : t.items,
+            }
+          : t
+      );
+      const next = { ...prev, cafeBarTickets: nextTickets };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const toggleCafeBarTicketItem = (ticketId: string, itemIndex: number) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const nextTickets = (prev.cafeBarTickets ?? []).map((t) => {
+        if (t.id !== ticketId) return t;
+        const nextItems = t.items.map((it, idx) =>
+          idx === itemIndex ? { ...it, done: !it.done } : it
+        );
+        const allDone = nextItems.every((it) => it.done);
+        const anyDone = nextItems.some((it) => it.done);
+        const nextStatus: CafeBarTicketStatus = allDone
+          ? 'done'
+          : anyDone
+            ? 'preparing'
+            : 'pending';
+        return { ...t, items: nextItems, status: nextStatus, updatedAt: nowIso };
+      });
+      const next = { ...prev, cafeBarTickets: nextTickets };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const clearDoneCafeBarTickets = () => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    setState((prev) => {
+      const next = {
+        ...prev,
+        cafeBarTickets: (prev.cafeBarTickets ?? []).filter((t) => t.status !== 'done'),
+      };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const clearCafeTableOrder = (tableId: string) => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return;
+    setState((prev) => {
+      const nextOrders = { ...prev.cafeOrders };
+      delete nextOrders[tableId];
+      const next = { ...prev, cafeOrders: nextOrders };
+      stateRef.current = next;
+      return next;
+    });
+  };
+
+  const moveOrMergeCafeTable = (fromTableId: string, toTableId: string): boolean => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return false;
+    if (!fromTableId || !toTableId || fromTableId === toTableId) return false;
+    const live = stateRef.current;
+    const source = live.cafeOrders[fromTableId];
+    if (!source || source.lines.length === 0) return false;
+
+    setState((prev) => {
+      const src = prev.cafeOrders[fromTableId];
+      if (!src || src.lines.length === 0) return prev;
+      const dst = prev.cafeOrders[toTableId];
+      const nextOrders = { ...prev.cafeOrders };
+      delete nextOrders[fromTableId];
+      if (dst && dst.lines.length > 0) {
+        nextOrders[toTableId] = {
+          ...dst,
+          lines: mergeCafeTableLines(dst.lines, src.lines),
+          discount: dst.discount + src.discount,
+          guestCount: (dst.guestCount ?? 1) + (src.guestCount ?? 1),
+          note: [dst.note, src.note].filter(Boolean).join(' · '),
+        };
+      } else {
+        nextOrders[toTableId] = { ...src, tableId: toTableId };
+      }
+      const next = { ...prev, cafeOrders: nextOrders };
+      stateRef.current = next;
+      return next;
+    });
+    return true;
+  };
+
+  const splitCafeOrderToTable = (
+    fromTableId: string,
+    toTableId: string,
+    splitQuantities: Record<string, number>
+  ): boolean => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return false;
+    if (!fromTableId || !toTableId || fromTableId === toTableId) return false;
+    const live = stateRef.current;
+    const source = live.cafeOrders[fromTableId];
+    if (!source || source.lines.length === 0) return false;
+    const { remaining, moved } = splitCafeOrderLines(source.lines, splitQuantities);
+    if (moved.length === 0) return false;
+
+    setState((prev) => {
+      const src = prev.cafeOrders[fromTableId];
+      if (!src) return prev;
+      const split = splitCafeOrderLines(src.lines, splitQuantities);
+      if (split.moved.length === 0) return prev;
+
+      const nextOrders = { ...prev.cafeOrders };
+      if (split.remaining.length === 0) {
+        delete nextOrders[fromTableId];
+      } else {
+        nextOrders[fromTableId] = { ...src, lines: split.remaining };
+      }
+
+      const dst = prev.cafeOrders[toTableId];
+      if (dst && dst.lines.length > 0) {
+        nextOrders[toTableId] = {
+          ...dst,
+          lines: mergeCafeTableLines(dst.lines, split.moved),
+        };
+      } else {
+        nextOrders[toTableId] = {
+          tableId: toTableId,
+          lines: split.moved,
+          discount: 0,
+          customerId: '',
+          note: `Tách từ ${prev.cafeTables.find((t) => t.id === fromTableId)?.name || 'bàn cũ'}`,
+          openedAt: new Date().toISOString(),
+          orderType: 'dine_in',
+          guestCount: 1,
+          serviceChargePct: src.serviceChargePct ?? 0,
+          shippingFee: 0,
+        };
+      }
+      const next = { ...prev, cafeOrders: nextOrders };
+      stateRef.current = next;
+      return next;
+    });
+    return true;
+  };
+
+  const buildCafeInvoiceNote = (
+    tableLabel: string,
+    order: CafeTableOrder,
+    extraNote: string,
+    isSplit = false
+  ): string => {
+    const typeLabel = getCafeOrderTypeLabel(order.orderType);
+    const parts: string[] = [];
+    const prefix = isSplit ? `Quán cà phê · Tách đơn (${tableLabel})` : `Quán cà phê (${tableLabel})`;
+    parts.push(prefix);
+    if (order.orderType === 'delivery') {
+      parts.push(`Giao hàng: ${getCafeDeliveryChannelLabel(order.deliveryChannel)}`);
+      if (order.deliveryPhone?.trim()) parts.push(`SĐT: ${order.deliveryPhone.trim()}`);
+      if (order.deliveryAddress?.trim()) parts.push(`Đ/C: ${order.deliveryAddress.trim()}`);
+    } else if (order.orderType === 'takeaway') {
+      parts.push(typeLabel);
+    }
+    const cleanExtra = extraNote.trim();
+    if (cleanExtra) parts.push(cleanExtra);
+    return parts.join(' · ');
+  };
+
+  const createCafeInvoiceRecord = (params: {
+    live: PersistedState;
+    tableLabel: string;
+    order: CafeTableOrder;
+    lines: CafeOrderLine[];
+    paymentMethod: PaymentMethod;
+    customerId: string | null;
+    amountPaid: number;
+    discount: number;
+    serviceChargePct: number;
+    shippingFee: number;
+    note: string;
+    isSplit?: boolean;
+  }): { invoice: Invoice; customer: Customer | null; createdAt: string } => {
+    const totals = computeCafeFullTotals(
+      params.lines,
+      params.discount,
+      params.serviceChargePct,
+      params.shippingFee
+    );
+    const invoiceItems = formatCafeInvoiceItems(params.lines, {
+      serviceCharge: totals.serviceCharge,
+      shippingFee: totals.shippingFee,
+    });
+    const customer = params.customerId
+      ? params.live.customers.find((c) => c.id === params.customerId) ?? null
+      : null;
+
+    const invoiceId = nextSeqId(
+      'HD',
+      params.live.invoices.map((i) => i.id),
+      1001
+    );
+    const createdAt = new Date().toISOString();
+    const currentOperator =
+      params.live.staffMembers.find((s) => s.id === params.live.activeStaffId && s.active) ??
+      params.live.staffMembers.find((s) => s.active) ??
+      params.live.staffMembers[0];
+
+    const invoiceNote = buildCafeInvoiceNote(params.tableLabel, params.order, params.note, params.isSplit);
+
+    const invoice: Invoice = {
+      id: invoiceId,
+      createdAt,
+      items: invoiceItems,
+      subtotal: totals.subtotal + totals.serviceCharge + totals.shippingFee,
+      discount: totals.safeDiscount,
+      totalAmount: totals.totalAmount,
+      totalCost: totals.totalCost,
+      paymentMethod: params.paymentMethod,
+      customerId: customer ? customer.id : null,
+      customerName: customer ? customer.name : 'Khách lẻ',
+      amountPaid:
+        params.paymentMethod === 'credit'
+          ? 0
+          : Math.max(0, Math.round(finiteNum(params.amountPaid, totals.totalAmount))),
+      note: invoiceNote,
+      status: 'completed',
+      cashierId: currentOperator?.id,
+      cashierName: currentOperator?.name,
+      shiftId: params.live.activeShift?.id,
+    };
+
+    return { invoice, customer, createdAt };
+  };
+
+  const completeCafeCheckout = (params: {
+    tableId: string;
+    paymentMethod: PaymentMethod;
+    customerId: string | null;
+    amountPaid: number;
+    discount: number;
+    serviceChargePct?: number;
+    shippingFee?: number;
+    note: string;
+  }): Invoice | null => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return null;
+    const live = stateRef.current;
+    const order = live.cafeOrders[params.tableId];
+    if (!order || order.lines.length === 0) return null;
+
+    const table = live.cafeTables.find((t) => t.id === params.tableId);
+    const { invoice, customer, createdAt } = createCafeInvoiceRecord({
+      live,
+      tableLabel: table?.name || 'Mang đi',
+      order,
+      lines: order.lines,
+      paymentMethod: params.paymentMethod,
+      customerId: params.customerId,
+      amountPaid: params.amountPaid,
+      discount: params.discount,
+      serviceChargePct: params.serviceChargePct ?? order.serviceChargePct ?? 0,
+      shippingFee: params.shippingFee ?? order.shippingFee ?? 0,
+      note: params.note,
+    });
+
+    setState((prev) => {
+      const nextOrders = { ...prev.cafeOrders };
+      delete nextOrders[params.tableId];
+
+      let updatedCustomers = prev.customers;
+      let updatedDebtTx = prev.debtTransactions;
+
+      if (params.paymentMethod === 'credit' && customer) {
+        updatedCustomers = prev.customers.map((c) =>
+          c.id === customer.id
+            ? { ...c, balance: c.balance + invoice.totalAmount, updatedAt: createdAt }
+            : c
+        );
+        const tx: DebtTransaction = {
+          id: uid('dt'),
+          customerId: customer.id,
+          type: 'charge',
+          amount: invoice.totalAmount,
+          invoiceId: invoice.id,
+          note: invoice.note,
+          createdAt,
+        };
+        updatedDebtTx = [tx, ...prev.debtTransactions];
+      }
+
+      const next: PersistedState = {
+        ...prev,
+        invoices: [invoice, ...prev.invoices],
+        customers: updatedCustomers,
+        debtTransactions: updatedDebtTx,
+        cafeOrders: nextOrders,
+      };
+      stateRef.current = next;
+      return next;
+    });
+
+    return invoice;
+  };
+
+  const splitCafeCheckout = (params: {
+    tableId: string;
+    splitQuantities: Record<string, number>;
+    paymentMethod: PaymentMethod;
+    customerId: string | null;
+    amountPaid: number;
+    discount: number;
+    note: string;
+  }): Invoice | null => {
+    if (!staffHasPermission(stateRef.current, 'pos')) return null;
+    const live = stateRef.current;
+    const order = live.cafeOrders[params.tableId];
+    if (!order || order.lines.length === 0) return null;
+
+    const { remaining, moved } = splitCafeOrderLines(order.lines, params.splitQuantities);
+    if (moved.length === 0) return null;
+
+    const table = live.cafeTables.find((t) => t.id === params.tableId);
+    const { invoice, customer, createdAt } = createCafeInvoiceRecord({
+      live,
+      tableLabel: table?.name || 'Mang đi',
+      order,
+      lines: moved,
+      paymentMethod: params.paymentMethod,
+      customerId: params.customerId,
+      amountPaid: params.amountPaid,
+      discount: params.discount,
+      serviceChargePct: order.serviceChargePct ?? 0,
+      shippingFee: 0,
+      note: params.note,
+      isSplit: remaining.length > 0,
+    });
+
+    setState((prev) => {
+      const nextOrders = { ...prev.cafeOrders };
+      if (remaining.length === 0) {
+        delete nextOrders[params.tableId];
+      } else {
+        nextOrders[params.tableId] = { ...order, lines: remaining };
+      }
+
+      let updatedCustomers = prev.customers;
+      let updatedDebtTx = prev.debtTransactions;
+
+      if (params.paymentMethod === 'credit' && customer) {
+        updatedCustomers = prev.customers.map((c) =>
+          c.id === customer.id
+            ? { ...c, balance: c.balance + invoice.totalAmount, updatedAt: createdAt }
+            : c
+        );
+        const tx: DebtTransaction = {
+          id: uid('dt'),
+          customerId: customer.id,
+          type: 'charge',
+          amount: invoice.totalAmount,
+          invoiceId: invoice.id,
+          note: invoice.note,
+          createdAt,
+        };
+        updatedDebtTx = [tx, ...prev.debtTransactions];
+      }
+
+      const next: PersistedState = {
+        ...prev,
+        invoices: [invoice, ...prev.invoices],
+        customers: updatedCustomers,
+        debtTransactions: updatedDebtTx,
+        cafeOrders: nextOrders,
+      };
+      stateRef.current = next;
+      return next;
+    });
+
+    return invoice;
+  };
+
   const exportBackupJson = (): string => {
     if (!staffHasPermission(stateRef.current, 'reports')) return '';
     return JSON.stringify(stateRef.current, null, 2);
@@ -2105,6 +2867,7 @@ export function useStoreState() {
         cashbookEntries: [],
         shiftClosings: [],
         parkedOrders: [],
+        cafeOrders: {},
         activeShift: null,
         customers: prev.customers.map((c) => ({ ...c, balance: 0 })),
         settings: { ...prev.settings, openingCash: 0 },
@@ -2159,6 +2922,11 @@ export function useStoreState() {
     hasPermission,
     settings: state.settings,
     eInvoiceConfig: state.eInvoiceConfig,
+    cafeMenu: state.cafeMenu,
+    cafeToppings: state.cafeToppings,
+    cafeTables: state.cafeTables,
+    cafeOrders: state.cafeOrders,
+    cafeBarTickets: state.cafeBarTickets ?? [],
     cart,
     storageWarning,
     clearStorageWarning,
@@ -2199,6 +2967,27 @@ export function useStoreState() {
     updateSettings,
     updateOpeningCash,
     updateEInvoiceConfig,
+    addCafeMenuItem,
+    updateCafeMenuItem,
+    deleteCafeMenuItem,
+    addCafeTopping,
+    updateCafeTopping,
+    deleteCafeTopping,
+    addCafeTable,
+    updateCafeTable,
+    setCafeTableReservation,
+    removeCafeTable,
+    upsertCafeTableOrder,
+    sendCafeOrderToBar,
+    recordCafeBarCancelTicket,
+    updateCafeBarTicketStatus,
+    toggleCafeBarTicketItem,
+    clearDoneCafeBarTickets,
+    clearCafeTableOrder,
+    moveOrMergeCafeTable,
+    splitCafeOrderToTable,
+    completeCafeCheckout,
+    splitCafeCheckout,
     exportBackupJson,
     importBackupJson,
     resetDemoData,

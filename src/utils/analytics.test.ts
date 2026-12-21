@@ -237,3 +237,40 @@ test('computeProductMarginPct guards against zero sell price', () => {
   assert.equal(computeProductMarginPct(7000, 10000), 30);
   assert.equal(computeProductMarginPct(5000, 0), 0);
 });
+
+test('computeCategoryPerformance separates café revenue under Quán cà phê', () => {
+  const withCafe: Invoice[] = [
+    ...SAMPLE_INVOICES,
+    {
+      id: 'HD-CAFE-1',
+      createdAt: '2026-12-20T12:00:00.000Z',
+      items: [
+        {
+          productId: 'cafe-cf-1',
+          sku: 'CAFE-CF-1',
+          name: 'Cà phê sữa đá (Size M)',
+          unit: 'Ly',
+          quantity: 2,
+          costPrice: 7500,
+          sellPrice: 26000,
+        },
+      ],
+      subtotal: 52000,
+      discount: 2000,
+      totalAmount: 50000,
+      totalCost: 15000,
+      paymentMethod: 'cash',
+      customerId: null,
+      customerName: 'Khách lẻ',
+      amountPaid: 50000,
+      note: 'Quán cà phê (Bàn 01)',
+      status: 'completed',
+    },
+  ];
+  const rows = computeCategoryPerformance(withCafe, SAMPLE_PRODUCTS);
+  const cafeRow = rows.find((r) => r.category === 'Quán cà phê');
+  assert.ok(cafeRow);
+  assert.equal(cafeRow.revenue, 50000);
+  assert.equal(cafeRow.cost, 15000);
+  assert.equal(cafeRow.profit, 35000);
+});

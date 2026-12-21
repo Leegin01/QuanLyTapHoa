@@ -26,7 +26,15 @@ import {
   Invoice,
   StoreSettings,
 } from '../types/store';
-import { formatDateTime, formatVND, getPaymentMethodLabel } from '../utils/format';
+import {
+  downloadCsv,
+  formatCsvCodeCell,
+  formatDateOnly,
+  formatDateTime,
+  formatTimeOnly,
+  formatVND,
+  getPaymentMethodLabel,
+} from '../utils/format';
 
 interface EInvoiceViewProps {
   config: EInvoiceConfig;
@@ -756,6 +764,71 @@ export function EInvoiceView({
     });
   };
 
+  const handleExportEInvoicesCsv = () => {
+    if (filteredQueue.length === 0) return;
+    const headers = [
+      'STT',
+      'Mã hoá đơn',
+      'Ngày',
+      'Giờ',
+      'Khách hàng / Đơn vị',
+      'MST',
+      'Hình thức TT',
+      'Tổng tiền (đ)',
+      'Trạng thái HĐĐT',
+      'Nhà cung cấp',
+      'Mẫu số',
+      'Ký hiệu',
+      'Số HĐĐT',
+      'Mã tra cứu',
+      'Mã CQT',
+    ];
+    const rows = filteredQueue.map((inv, idx) => {
+      const eInv = inv.eInvoice;
+      return [
+        idx + 1,
+        inv.id,
+        formatDateOnly(inv.createdAt),
+        formatTimeOnly(inv.createdAt),
+        inv.buyerCompany || inv.customerName,
+        formatCsvCodeCell(inv.buyerTaxCode),
+        getPaymentMethodLabel(inv.paymentMethod),
+        inv.totalAmount,
+        eInv ? 'Đã phát hành' : 'Chưa phát hành',
+        eInv ? eInv.provider.toUpperCase() : '',
+        eInv?.templateCode || '',
+        eInv?.invoiceSeries || '',
+        eInv ? formatCsvCodeCell(eInv.invoiceNumber) : '',
+        eInv?.lookupCode || '',
+        eInv?.cqtCode || '',
+      ];
+    });
+    const totalAmount = filteredQueue.reduce((s, inv) => s + inv.totalAmount, 0);
+    const issuedCount = filteredQueue.filter((inv) => Boolean(inv.eInvoice)).length;
+    const pendingCount = filteredQueue.length - issuedCount;
+    downloadCsv(`bang-ke-hddt-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows, {
+      summaryRows: [
+        [
+          '',
+          'TỔNG CỘNG',
+          `${filteredQueue.length} đơn`,
+          '',
+          '',
+          '',
+          '',
+          totalAmount,
+          `Đã phát hành: ${issuedCount} · Chờ xuất: ${pendingCount}`,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+        ],
+      ],
+    });
+  };
+
   const allProviderEnvKeys = useMemo(() => {
     const optional = activeProviderMeta.optionalEnvVars ?? [];
     return [...activeProviderMeta.requiredEnvVars, ...optional];
@@ -1395,6 +1468,16 @@ export function EInvoiceView({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={handleExportEInvoicesCsv}
+              disabled={filteredQueue.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Xuất CSV
+            </button>
 
             {pendingInvoices.length > 0 && (
               <button

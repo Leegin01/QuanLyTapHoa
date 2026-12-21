@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BarChart3,
   Clock,
+  Coffee,
   Download,
   FolderOpen,
   HardDrive,
@@ -79,10 +80,20 @@ interface ReportsViewProps {
   onNavigateInventory?: (filter: 'all' | 'outOfStock' | 'lowStock' | 'expiring') => void;
   onNavigateCredit?: () => void;
   isAdmin?: boolean;
+  cafeOccupiedCount?: number;
   adminEnvToken?: string | null;
   onAdminEnvTokenChange?: (token: string | null) => void;
   hasExeUpdate?: boolean;
   exeUpdateVersion?: string | null;
+  systemUpdateState?: {
+    phase: 'idle' | 'checking' | 'downloading' | 'installing' | 'success' | 'up-to-date' | 'error';
+    message?: string | null;
+    progressPercent?: number;
+    transferredBytes?: number;
+    totalBytes?: number;
+    downloadUrl?: string | null;
+    downloadName?: string | null;
+  };
 }
 
 const REPORT_PERIOD_OPTIONS: Array<{ id: ReportPeriod; label: string }> = [
@@ -125,10 +136,12 @@ export function ReportsView({
   onNavigateInventory,
   onNavigateCredit,
   isAdmin = false,
+  cafeOccupiedCount = 0,
   adminEnvToken = null,
   onAdminEnvTokenChange,
   hasExeUpdate = false,
   exeUpdateVersion = null,
+  systemUpdateState,
 }: ReportsViewProps) {
   const [period, setPeriod] = useState<ReportPeriod>('all');
   const [topSortBy, setTopSortBy] = useState<'revenue' | 'quantity'>('revenue');
@@ -1568,16 +1581,35 @@ export function ReportsView({
                 <button
                   type="button"
                   onClick={() => onOpenWindowsUpdateModal()}
+                  disabled={
+                    systemUpdateState?.phase === 'checking' ||
+                    systemUpdateState?.phase === 'downloading' ||
+                    systemUpdateState?.phase === 'installing'
+                  }
                   title={
                     hasExeUpdate && exeUpdateVersion
                       ? `Có bản cập nhật mới v${exeUpdateVersion}`
-                      : undefined
+                      : 'Tự động tải file .exe mới nhất từ GitHub và cập nhật'
                   }
-                  className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                  className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-60"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Cập nhật hệ thống
-                  {hasExeUpdate && (
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      systemUpdateState?.phase === 'checking' ||
+                      systemUpdateState?.phase === 'downloading' ||
+                      systemUpdateState?.phase === 'installing'
+                        ? 'animate-spin'
+                        : ''
+                    }`}
+                  />
+                  {systemUpdateState?.phase === 'checking'
+                    ? 'Đang kiểm tra...'
+                    : systemUpdateState?.phase === 'downloading'
+                      ? `Đang tải ${systemUpdateState.progressPercent ?? 0}%`
+                      : systemUpdateState?.phase === 'installing'
+                        ? 'Đang cài đặt...'
+                        : 'Cập nhật hệ thống'}
+                  {hasExeUpdate && systemUpdateState?.phase !== 'downloading' && (
                     <span
                       className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
                       aria-label="Có bản cập nhật mới"
@@ -1586,6 +1618,48 @@ export function ReportsView({
                 </button>
               )}
             </div>
+            {systemUpdateState?.phase === 'downloading' && (
+              <div className="space-y-1">
+                <div className="h-1.5 w-full bg-slate-200 rounded overflow-hidden">
+                  <div
+                    className="h-full bg-teal-700 transition-all duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.max(2, systemUpdateState.progressPercent ?? 0))}%`,
+                    }}
+                  />
+                </div>
+                {systemUpdateState.totalBytes ? (
+                  <p className="text-[11px] font-mono-tabular text-slate-500">
+                    {((systemUpdateState.transferredBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB /{' '}
+                    {(systemUpdateState.totalBytes / (1024 * 1024)).toFixed(1)} MB
+                  </p>
+                ) : null}
+              </div>
+            )}
+            {systemUpdateState?.message && (
+              <p
+                className={`text-[11px] font-medium ${
+                  systemUpdateState.phase === 'error'
+                    ? 'text-red-600'
+                    : systemUpdateState.phase === 'success' ||
+                        systemUpdateState.phase === 'up-to-date' ||
+                        systemUpdateState.phase === 'installing'
+                      ? 'text-emerald-700'
+                      : 'text-slate-600'
+                }`}
+              >
+                {systemUpdateState.message}{' '}
+                {systemUpdateState.downloadUrl && (
+                  <a
+                    href={systemUpdateState.downloadUrl}
+                    download={systemUpdateState.downloadName || undefined}
+                    className="text-teal-700 underline font-semibold ml-1"
+                  >
+                    Tải lại {systemUpdateState.downloadName || 'file .exe'}
+                  </a>
+                )}
+              </p>
+            )}
           </div>
 
           <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
@@ -1606,6 +1680,74 @@ export function ReportsView({
           </div>
         </div>
       </div>
+
+      {isAdmin && (
+        <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="p-2 rounded-md bg-teal-50 border border-teal-200 shrink-0">
+              <Coffee className="w-4 h-4 text-teal-700" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Tính năng bán quán cà phê
+                </h2>
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                    settings.cafeEnabled
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {settings.cafeEnabled ? 'Đang bật' : 'Đang ẩn'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Khi tắt, mục <strong>Quán cà phê</strong> sẽ tự động ẩn khỏi menu bên trái và hộp
+                tìm nhanh. Chỉ Chủ cửa hàng (Admin) mới thay đổi được cài đặt này.
+              </p>
+              {settings.cafeEnabled && cafeOccupiedCount > 0 && (
+                <p className="text-[11px] font-medium text-amber-700">
+                  Lưu ý: Hiện có {cafeOccupiedCount} bàn đang gọi món chưa thanh toán (dữ liệu bàn
+                  vẫn được giữ lại nếu tạm ẩn).
+                </p>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(settings.cafeEnabled)}
+            aria-label="Bật tắt tính năng bán quán cà phê"
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                cafeEnabled: !settings.cafeEnabled,
+              })
+            }
+            className={`inline-flex items-center gap-2.5 px-4 py-2.5 min-h-[40px] rounded-md text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 self-start sm:self-center ${
+              settings.cafeEnabled
+                ? 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                : 'bg-teal-700 text-white border-teal-700 hover:bg-teal-800'
+            }`}
+          >
+            <span
+              className={`w-8 h-4.5 rounded-full relative inline-flex items-center transition-colors shrink-0 ${
+                settings.cafeEnabled ? 'bg-teal-700' : 'bg-slate-300'
+              }`}
+              aria-hidden="true"
+            >
+              <span
+                className={`w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                  settings.cafeEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <span>{settings.cafeEnabled ? 'Đang mở — Tắt để ẩn' : 'Mở bán quán cà phê'}</span>
+          </button>
+        </div>
+      )}
 
       {isAdmin && onAdminEnvTokenChange && (
         <SystemEnvPanel
