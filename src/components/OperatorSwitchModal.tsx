@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, LogOut, ShieldCheck, UserCheck, X } from 'lucide-react';
+import { KeyRound, ShieldCheck, UserCheck, X } from 'lucide-react';
 import { ROLE_LABELS } from '../data/seed';
 import { StaffMember } from '../types/store';
 
@@ -14,7 +14,6 @@ interface OperatorSwitchModalProps {
   ) => { ok: true; staff: StaffMember } | { ok: false; message: string };
   onOpenStaffAdmin?: () => void;
   canManageStaff?: boolean;
-  onLogout?: () => void;
 }
 
 export function OperatorSwitchModal({
@@ -25,7 +24,6 @@ export function OperatorSwitchModal({
   onSwitchOperator,
   onOpenStaffAdmin,
   canManageStaff = false,
-  onLogout,
 }: OperatorSwitchModalProps) {
   const [selectedId, setSelectedId] = useState(currentStaff.id);
   const [pin, setPin] = useState('');
@@ -170,19 +168,6 @@ export function OperatorSwitchModal({
                   className="text-xs font-medium text-teal-700 hover:underline"
                 >
                   {canManageStaff ? 'Quản lý nhân viên & ca' : 'Check-in / Check-out ca'}
-                </button>
-              )}
-              {onLogout && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onLogout();
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:underline"
-                >
-                  <LogOut className="w-3 h-3" />
-                  Đăng xuất
                 </button>
               )}
             </div>

@@ -32,6 +32,7 @@ export interface DesktopRuntimeBridge {
   getLocalStorageInfo?: () => Promise<DesktopLocalStoreInfo>;
   loadLocalStore?: () => Promise<DesktopLocalStoreLoadResult>;
   saveLocalStore?: (jsonString: string) => Promise<DesktopLocalStoreSaveResult>;
+  saveLocalStoreSync?: (jsonString: string) => DesktopLocalStoreSaveResult;
   openLocalDataFolder?: () => Promise<boolean>;
 }
 

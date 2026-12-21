@@ -1424,10 +1424,10 @@ export function EInvoiceView({
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 text-xs font-medium text-slate-600">
+        <div className="overflow-x-auto overflow-y-auto max-h-[48vh]">
+          <table className="w-full min-w-[800px] text-left border-collapse">
+            <thead className="sticky top-0 z-10 bg-white shadow-[0_1px_0_0_#e2e8f0]">
+              <tr className="text-xs font-medium text-slate-600">
                 <th className="py-2.5 px-4">Mã HĐ</th>
                 <th className="py-2.5 px-4">Thời gian</th>
                 <th className="py-2.5 px-4">Khách hàng / MST</th>

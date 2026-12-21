@@ -208,6 +208,12 @@ export function CameraScannerModal({
           }
         );
 
+        if (!active) {
+          controls?.stop();
+          controls = null;
+          return;
+        }
+
         // Parallel Chromium native BarcodeDetector boost for ultra-fast 1D & 2D detection (incl. Micro QR)
         const DetectorCtor = (
           window as unknown as { BarcodeDetector?: BarcodeDetectorCtorLike }

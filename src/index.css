@@ -31,6 +31,34 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Auto-visible ergonomic horizontal & vertical scrollbars for wide tables/content */
+@supports not selector(::-webkit-scrollbar) {
+  .overflow-x-auto {
+    scrollbar-width: thin;
+    scrollbar-color: #94a3b8 #f1f5f9;
+  }
+}
+
+.overflow-x-auto::-webkit-scrollbar {
+  height: 11px;
+  width: 11px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 9999px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 9999px;
+  border: 2px solid #f1f5f9;
+}
+
+.overflow-x-auto::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
 @media print {
   @page {
     margin: 4mm;

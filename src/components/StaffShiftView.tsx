@@ -51,7 +51,6 @@ interface StaffShiftViewProps {
   cashbookEntries: CashbookEntry[];
   settings: StoreSettings;
   onOpenSwitchModal: () => void;
-  onLogout?: () => void;
   onCheckInShift: (params: {
     staffId?: string;
     shiftLabel?: string;
@@ -104,7 +103,6 @@ export function StaffShiftView({
   cashbookEntries,
   settings,
   onOpenSwitchModal,
-  onLogout,
   onCheckInShift,
   onCloseShift,
   onAddStaffMember,
@@ -490,16 +488,6 @@ export function StaffShiftView({
               <ShieldCheck className="w-3.5 h-3.5" />
               Đổi nhân viên / Khoá ca
             </button>
-            {onLogout && (
-              <button
-                type="button"
-                onClick={onLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Đăng xuất
-              </button>
-            )}
           </div>
         </div>
 
@@ -611,7 +599,7 @@ export function StaffShiftView({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full min-w-[740px] text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-600">
                   <th className="py-2.5 px-4">Họ tên</th>
@@ -743,7 +731,7 @@ export function StaffShiftView({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full min-w-[820px] text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 text-xs font-medium text-slate-600">
                 <th className="py-2.5 px-4">Mã ca</th>

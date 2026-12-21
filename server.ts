@@ -61,6 +61,12 @@ import {
   verifyAndProcessPayOSWebhook,
 } from './server/payos.ts';
 import { createProjectSourceZip } from './server/sourceZip.ts';
+import {
+  clearSingleSystemEnvVar,
+  getAllSystemEnvVars,
+  initSystemEnvStore,
+  saveAllSystemEnvVars,
+} from './server/systemEnv.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,6 +76,19 @@ function isValidProvider(id: unknown): id is EInvoiceProviderId {
     typeof id === 'string' &&
     PROVIDERS.some((p) => p.id === id)
   );
+}
+
+function resolveSafeRequestOrigin(req: express.Request, defaultProto: 'http' | 'https' = 'https'): string {
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const rawProto =
+    typeof protoHeader === 'string' && protoHeader.trim()
+      ? protoHeader.split(',')[0].trim().toLowerCase()
+      : (req.protocol || defaultProto).toLowerCase();
+  const safeProto: 'http' | 'https' = rawProto === 'http' || rawProto === 'https' ? rawProto : defaultProto;
+
+  const rawHost = (req.get('host') || '').trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : 'localhost:3000';
+  return `${safeProto}://${safeHost}`;
 }
 
 function validateIssueBody(body: unknown): EInvoiceIssueRequest {
@@ -192,6 +211,7 @@ export async function startServer(options: StartServerOptions = {}) {
   initHardwareSecretStore(dataDir);
   initBankWebhookStore(dataDir);
   initPayOSStore(dataDir);
+  initSystemEnvStore(dataDir);
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -209,6 +229,21 @@ export async function startServer(options: StartServerOptions = {}) {
       next(err);
     }
   );
+
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'quan-ly-tap-hoa',
+      version: process.env.npm_package_version || '1.0.0',
+      uptimeSec: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
 
   app.get('/api/einvoice/providers', (_req, res) => {
     const list = PROVIDERS.map((p) => ({
@@ -410,6 +445,56 @@ export async function startServer(options: StartServerOptions = {}) {
     });
   });
 
+  app.get('/api/system/env', (_req, res) => {
+    res.json({
+      ok: true,
+      vars: getAllSystemEnvVars(),
+    });
+  });
+
+  app.post('/api/system/env', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const vars = body.vars;
+      if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+        res.status(400).json({ ok: false, message: 'Thiếu danh sách biến môi trường cần lưu.' });
+        return;
+      }
+      const clearKeys = Array.isArray(body.clearKeys)
+        ? body.clearKeys.filter((k): k is string => typeof k === 'string')
+        : [];
+      const updated = saveAllSystemEnvVars(vars as Record<string, unknown>, clearKeys);
+      res.json({
+        ok: true,
+        vars: updated,
+        message: 'Đã lưu cấu hình biến môi trường trực tiếp vào hệ thống.',
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error ? err.message : 'Không thể lưu cấu hình biến môi trường.',
+      });
+    }
+  });
+
+  app.delete('/api/system/env/:key', (req, res) => {
+    try {
+      const updated = clearSingleSystemEnvVar(req.params.key);
+      res.json({
+        ok: true,
+        vars: updated,
+        message: `Đã xoá giá trị biến môi trường ${req.params.key} đã lưu trong hệ thống.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message:
+          err instanceof Error ? err.message : 'Không thể xoá biến môi trường này.',
+      });
+    }
+  });
+
   app.post('/api/system/github-push', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -434,15 +519,17 @@ export async function startServer(options: StartServerOptions = {}) {
 
   app.get('/api/hardware/network', (req, res) => {
     try {
-      const hostHeader = req.headers.host || '';
+      const hostHeader = (req.headers.host || '').trim();
       const portFromHeader = Number(hostHeader.split(':')[1]);
       const activePort =
         Number.isInteger(portFromHeader) && portFromHeader > 0
           ? portFromHeader
           : options.port ?? Number(process.env.PORT || 3000);
+      const boundHost = options.host ?? process.env.HOST ?? (process.env.ELECTRON_APP === '1' ? '127.0.0.1' : '0.0.0.0');
       res.json({
         ok: true,
         ...getNetworkSummary(activePort),
+        localOnlyMode: boundHost === '127.0.0.1',
       });
     } catch (err) {
       res.status(500).json({
@@ -735,13 +822,7 @@ export async function startServer(options: StartServerOptions = {}) {
   app.post('/api/payments/payos-confirm-webhook', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const protoHeader = req.headers['x-forwarded-proto'];
-      const proto =
-        typeof protoHeader === 'string' && protoHeader.trim()
-          ? protoHeader.split(',')[0].trim()
-          : req.protocol || 'https';
-      const host = req.get('host') || 'localhost:3000';
-      const defaultWebhookUrl = `${proto}://${host}/api/payments/payos-webhook`;
+      const defaultWebhookUrl = `${resolveSafeRequestOrigin(req, 'https')}/api/payments/payos-webhook`;
       const targetUrl =
         typeof body.webhookUrl === 'string' && body.webhookUrl.trim()
           ? body.webhookUrl.trim()
@@ -814,13 +895,7 @@ export async function startServer(options: StartServerOptions = {}) {
   app.post('/api/payments/payos-create-qr', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const protoHeader = req.headers['x-forwarded-proto'];
-      const proto =
-        typeof protoHeader === 'string' && protoHeader.trim()
-          ? protoHeader.split(',')[0].trim()
-          : req.protocol || 'http';
-      const host = req.get('host') || 'localhost:3000';
-      const originUrl = `${proto}://${host}`;
+      const originUrl = resolveSafeRequestOrigin(req, 'http');
 
       const result = await createPayOSPaymentQr({
         amount: Number(body.amount),

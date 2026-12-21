@@ -388,7 +388,7 @@ export async function applyGitHubUpdate(
       updated: true,
       check,
       message:
-        'Đã xác nhận phiên bản mới nhất trên GitHub và làm mới bộ nhớ đệm ứng dụng. Nếu dùng bản cài đặt Windows (.exe), bạn có thể tải bản cài mới nhất từ mục Phát hành (.exe) của GitHub.',
+        'Đã xác nhận phiên bản mới nhất trên máy chủ cập nhật và làm mới bộ nhớ đệm ứng dụng.',
     };
   }
 
@@ -408,7 +408,7 @@ export async function applyGitHubUpdate(
       mode: 'git_pull',
       updated: true,
       check: await checkGitHubUpdate(rootDir, rawRepo, check.branch),
-      message: `Đã kéo mã nguồn mới nhất từ ${check.repoSlug} (${check.branch}) về máy thành công. Đang làm mới ứng dụng...`,
+      message: `Đã cập nhật mã nguồn mới nhất từ ${check.repoSlug} (${check.branch}) về máy thành công. Đang làm mới ứng dụng...`,
     };
   } catch (err) {
     return {
@@ -418,8 +418,8 @@ export async function applyGitHubUpdate(
       check,
       message:
         err instanceof Error
-          ? `Không thể tự động git pull (${err.message}). Bạn có thể tải bộ cài Windows (.exe) hoặc file ZIP trực tiếp từ GitHub Releases.`
-          : 'Không thể tự động git pull.',
+          ? `Không thể tự động cập nhật (${err.message}). Vui lòng kiểm tra lại kết nối mạng hoặc kho cập nhật.`
+          : 'Không thể tự động cập nhật.',
     };
   }
 }

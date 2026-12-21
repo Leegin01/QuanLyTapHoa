@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Printer, RotateCcw, Send, X } from 'lucide-react';
+import { Check, Copy, Download, Printer, RotateCcw, Send, X } from 'lucide-react';
 import { EInvoiceResult, Invoice, StoreSettings } from '../types/store';
 import { ReceiptPaperSize } from '../utils/escposPrinter';
 import { formatDateTime, formatVND, getPaymentMethodLabel } from '../utils/format';
@@ -44,11 +44,13 @@ export function ReceiptModal({
   const [printing, setPrinting] = useState(false);
   const [actionError, setActionError] = useState('');
   const [actionNotice, setActionNotice] = useState('');
+  const [copiedId, setCopiedId] = useState(false);
 
   useEffect(() => {
     setConfirmVoid(false);
     setActionError('');
     setActionNotice('');
+    setCopiedId(false);
   }, [invoice?.id]);
 
   if (!invoice) return null;
@@ -186,8 +188,38 @@ export function ReceiptModal({
 
           <div className="grid grid-cols-2 gap-y-1.5 text-xs">
             <span className="text-slate-500">Mã hoá đơn</span>
-            <span className="text-right font-mono-tabular font-medium text-slate-900">
+            <span className="text-right font-mono-tabular font-medium text-slate-900 inline-flex items-center justify-end gap-1.5">
               {invoice.id}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!navigator.clipboard) return;
+                  void navigator.clipboard
+                    .writeText(invoice.id)
+                    .then(() => {
+                      setCopiedId(true);
+                      window.setTimeout(() => setCopiedId(false), 2000);
+                    })
+                    .catch(() => {
+                      // Clipboard blocked inside restricted iframe
+                    });
+                }}
+                title="Sao chép mã hoá đơn"
+                aria-label="Sao chép mã hoá đơn"
+                className="inline-flex items-center gap-0.5 text-[11px] font-sans text-teal-700 hover:text-teal-900 print:hidden"
+              >
+                {copiedId ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    Đã chép
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    Sao chép
+                  </>
+                )}
+              </button>
             </span>
             <span className="text-slate-500">Thời gian</span>
             <span className="text-right font-mono-tabular text-slate-700">

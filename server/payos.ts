@@ -243,6 +243,13 @@ export function clearPayOSCredentials(): PayOSStatus {
   return getPayOSStatus();
 }
 
+export function clearPayOSField(field: 'clientId' | 'apiKey' | 'checksumKey'): PayOSStatus {
+  delete savedCreds[field];
+  syncCachedCreds();
+  persistPayosRecord();
+  return getPayOSStatus();
+}
+
 function createPayOSClient(requireFull = true): PayOS {
   if (requireFull && !isPayOSConfigured()) {
     throw new Error(
@@ -443,8 +450,8 @@ export async function createPayOSPaymentQr(params: {
   status: string;
 }> {
   const amount = Math.round(Number(params.amount));
-  if (!Number.isFinite(amount) || amount < 1000) {
-    throw new Error('Số tiền tạo mã QR PayOS tối thiểu là 1.000 đ.');
+  if (!Number.isFinite(amount) || amount < 1000 || amount > 500_000_000) {
+    throw new Error('Số tiền tạo mã QR PayOS phải từ 1.000 đ đến 500.000.000 đ.');
   }
 
   const client = createPayOSClient(true);
@@ -564,8 +571,8 @@ export async function simulateSignedPayOSWebhook(params: {
   verifiedData: WebhookData;
 }> {
   const amount = Math.round(Number(params.amount) || 0);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error('Số tiền kiểm tra phải lớn hơn 0 đ.');
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 500_000_000) {
+    throw new Error('Số tiền kiểm tra phải từ 1 đ đến 500.000.000 đ.');
   }
 
   const client = createPayOSClient(false);

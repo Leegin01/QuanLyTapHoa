@@ -42,9 +42,12 @@ interface GuideSection {
 }
 
 const SHORTCUTS = [
+  { key: 'Ctrl+K', desc: 'Mở tìm nhanh sản phẩm, khách hàng, hoá đơn và chuyển phân hệ' },
   { key: 'F2', desc: 'Đưa con trỏ vào ô tìm kiếm / quét mã vạch ở quầy bán hàng' },
+  { key: 'F8', desc: 'Giữ tạm đơn hàng hiện tại để phục vụ khách tiếp theo' },
   { key: 'Enter', desc: 'Thêm nhanh sản phẩm khớp mã SKU vào giỏ hàng' },
   { key: 'F9', desc: 'Thanh toán nhanh và xuất hoá đơn ngay lập tức' },
+  { key: 'Esc', desc: 'Đóng nhanh hộp thoại / cửa sổ đang mở' },
   { key: 'USB HID', desc: 'Quét mã vạch ở bất kỳ đâu khi chưa bấm vào ô nhập liệu' },
 ];
 
@@ -240,12 +243,12 @@ export function GuideView({
         id: 'backup-reset',
         category: 'backup',
         number: '10',
-        title: 'Cài đặt Windows, Cập nhật GitHub, Sao lưu & Reset dữ liệu',
+        title: 'Cập nhật hệ thống, Sao lưu & Reset dữ liệu',
         summary:
-          'Cài phần mềm thành ứng dụng độc lập trên máy tính Windows, đồng bộ cập nhật từ GitHub của bạn, sao lưu JSON hoặc xoá trắng dữ liệu.',
+          'Kiểm tra và cập nhật phiên bản mới, sao lưu JSON dự phòng hoặc xoá trắng dữ liệu.',
         steps: [
           'Vào "Báo cáo & Cài đặt" · Bấm "Cấu hình máy in & quét" để kết nối hoặc tự nhận diện máy in nhiệt, máy quét mã vạch.',
-          'Trong "Báo cáo & Cài đặt" · Bấm "Cài đặt Windows (.exe)" để tải bộ cài đặt .exe có ký số từ GitHub Releases hoặc bấm "Cập nhật từ GitHub" để kiểm tra và đồng bộ phiên bản mới.',
+          'Trong "Báo cáo & Cài đặt" · Bấm "Cập nhật hệ thống" để kiểm tra và cập nhật phiên bản phần mềm mới nhất.',
           'Bấm "Tải sao lưu JSON" định kỳ để lưu một bản dự phòng toàn bộ hàng hoá, hoá đơn và sổ nợ về máy tính.',
           'Bấm "Reset dữ liệu về ban đầu" để chọn: (1) Xoá trắng toàn bộ dữ liệu về 0 (0 sản phẩm, 0 khách hàng, 0 giao dịch), (2) Làm mới sổ bán hàng (giữ lại danh mục sản phẩm), hoặc (3) Khôi phục dữ liệu mẫu tham khảo.',
         ],

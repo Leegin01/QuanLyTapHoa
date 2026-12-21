@@ -20,8 +20,11 @@ interface InvoicesViewProps {
 export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: InvoicesViewProps) {
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState<'all' | PaymentMethod>('all');
-  const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | '7days' | 'month'>('all');
+  const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | '7days' | 'month' | 'custom'>('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'amount_desc' | 'profit_desc'>('newest');
 
   const deferredSearch = useDeferredValue(search);
 
@@ -31,8 +34,10 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
     const todayStr = now.toDateString();
     const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const customStart = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : null;
+    const customEnd = toDate ? new Date(`${toDate}T23:59:59.999`).getTime() : null;
 
-    return invoices.filter((inv) => {
+    const list = invoices.filter((inv) => {
       if (methodFilter !== 'all' && inv.paymentMethod !== methodFilter) return false;
       if (statusFilter === 'completed' && inv.status === 'voided') return false;
       if (statusFilter === 'voided' && inv.status !== 'voided') return false;
@@ -42,6 +47,11 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
         if (periodFilter === 'today' && invDate.toDateString() !== todayStr) return false;
         if (periodFilter === '7days' && invDate < sevenDaysAgo) return false;
         if (periodFilter === 'month' && invDate < monthStart) return false;
+        if (periodFilter === 'custom') {
+          const ts = invDate.getTime();
+          if (customStart !== null && ts < customStart) return false;
+          if (customEnd !== null && ts > customEnd) return false;
+        }
       }
 
       if (!q) return true;
@@ -52,7 +62,22 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
         inv.items.some((item) => item.name.toLowerCase().includes(q))
       );
     });
-  }, [invoices, deferredSearch, methodFilter, periodFilter, statusFilter]);
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'oldest') {
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      }
+      if (sortBy === 'amount_desc') {
+        return b.totalAmount - a.totalAmount;
+      }
+      if (sortBy === 'profit_desc') {
+        const pA = a.status === 'voided' ? 0 : a.totalAmount - a.totalCost;
+        const pB = b.status === 'voided' ? 0 : b.totalAmount - b.totalCost;
+        return pB - pA;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [invoices, deferredSearch, methodFilter, periodFilter, fromDate, toDate, statusFilter, sortBy]);
 
   const completedFiltered = useMemo(
     () => filtered.filter((inv) => inv.status !== 'voided'),
@@ -67,6 +92,13 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
     () => completedFiltered.reduce((s, inv) => s + (inv.totalAmount - inv.totalCost), 0),
     [completedFiltered]
   );
+  const totalDiscount = useMemo(
+    () => completedFiltered.reduce((s, inv) => s + (inv.discount || 0), 0),
+    [completedFiltered]
+  );
+  const avgOrder = completedFiltered.length > 0 ? Math.round(totalRevenue / completedFiltered.length) : 0;
+  const grossMarginPct =
+    totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 1000) / 10 : 0;
 
   const handleExportCsv = () => {
     const headers = [
@@ -200,10 +232,44 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
 
   return (
     <div className="space-y-5">
+      {/* Compact KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-xs text-slate-500">Hoá đơn hợp lệ</p>
+          <p className="font-mono-tabular text-lg font-bold text-slate-900 mt-1">
+            {completedFiltered.length} đơn
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-xs text-slate-500">Doanh thu lọc được</p>
+          <p className="font-mono-tabular text-lg font-bold text-slate-900 mt-1">
+            {formatVND(totalRevenue)}
+          </p>
+          <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+            TB: {formatVND(avgOrder)}/đơn
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-xs text-slate-500">Lãi gộp &amp; Biên lãi</p>
+          <p className="font-mono-tabular text-lg font-bold text-teal-700 mt-1">
+            {formatVND(totalProfit)}
+          </p>
+          <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+            Biên lãi: {grossMarginPct}%
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-xs text-slate-500">Tổng chiết khấu</p>
+          <p className="font-mono-tabular text-lg font-bold text-slate-900 mt-1">
+            {formatVND(totalDiscount)}
+          </p>
+        </div>
+      </div>
+
       <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
-            <div className="relative flex-1 max-w-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 flex-wrap">
+            <div className="relative flex-1 min-w-[210px] max-w-sm">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -217,48 +283,78 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
             <select
               value={periodFilter}
               onChange={(e) =>
-                setPeriodFilter(e.target.value as 'all' | 'today' | '7days' | 'month')
+                setPeriodFilter(
+                  e.target.value as 'all' | 'today' | '7days' | 'month' | 'custom'
+                )
               }
+              aria-label="Lọc theo thời gian"
               className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
             >
               <option value="all">Tất cả thời gian</option>
               <option value="today">Hôm nay</option>
               <option value="7days">7 ngày gần nhất</option>
               <option value="month">Tháng này</option>
+              <option value="custom">Tuỳ chọn ngày</option>
             </select>
+
+            {periodFilter === 'custom' && (
+              <div className="flex items-center gap-1.5 text-xs">
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  aria-label="Từ ngày"
+                  className="px-2.5 py-2 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                <span className="text-slate-400">–</span>
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  aria-label="Đến ngày"
+                  className="px-2.5 py-2 text-xs font-mono-tabular bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+            )}
 
             <select
               value={statusFilter}
               onChange={(e) =>
                 setStatusFilter(e.target.value as 'all' | 'completed' | 'voided')
               }
+              aria-label="Lọc trạng thái hoá đơn"
               className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
             >
               <option value="all">Mọi trạng thái</option>
               <option value="completed">Hoàn thành</option>
               <option value="voided">Đã huỷ</option>
             </select>
+
+            <select
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(
+                  e.target.value as 'newest' | 'oldest' | 'amount_desc' | 'profit_desc'
+                )
+              }
+              aria-label="Sắp xếp hoá đơn"
+              className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+            >
+              <option value="newest">Mới nhất</option>
+              <option value="oldest">Cũ nhất</option>
+              <option value="amount_desc">Giá trị cao nhất</option>
+              <option value="profit_desc">Lãi gộp cao nhất</option>
+            </select>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-600 shrink-0 flex-wrap">
-            <span>
-              Doanh thu:{' '}
-              <strong className="font-mono-tabular text-slate-900">{formatVND(totalRevenue)}</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Lãi gộp:{' '}
-              <strong className="font-mono-tabular text-teal-700">{formatVND(totalProfit)}</strong>
-            </span>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Xuất CSV
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Xuất CSV
+          </button>
         </div>
 
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit overflow-x-auto">
@@ -287,10 +383,10 @@ export function InvoicesView({ invoices, onViewInvoice, onPrintInvoice }: Invoic
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+        <div className="overflow-x-auto overflow-y-auto max-h-[48vh]">
+          <table className="w-full min-w-[880px] text-left border-collapse">
+            <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
+              <tr className="text-xs font-medium text-slate-600">
                 <th className="py-2.5 px-4">Mã HĐ</th>
                 <th className="py-2.5 px-4">Thời gian</th>
                 <th className="py-2.5 px-4">Khách hàng</th>

@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld('desktopRuntime', {
   getLocalStorageInfo: () => ipcRenderer.invoke('local-store:info'),
   loadLocalStore: () => ipcRenderer.invoke('local-store:load'),
   saveLocalStore: (jsonString) => ipcRenderer.invoke('local-store:save', jsonString),
+  saveLocalStoreSync: (jsonString) => ipcRenderer.sendSync('local-store:save-sync', jsonString),
   openLocalDataFolder: () => ipcRenderer.invoke('local-store:open-folder'),
 });

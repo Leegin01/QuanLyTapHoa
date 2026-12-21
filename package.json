@@ -10,7 +10,7 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
-    "build:server": "node scripts/build-server-bundle.mjs",
+    "build:server": "node scripts/ensure-build-icons.mjs && node scripts/build-server-bundle.mjs",
     "build:exe": "npm run build && npm run build:server && electron-builder --config electron-builder.yml --win",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit"

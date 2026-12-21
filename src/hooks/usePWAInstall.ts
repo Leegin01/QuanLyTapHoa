@@ -26,6 +26,19 @@ export function usePWAInstall() {
     setIsIOS(/iphone|ipad|ipod/.test(ua));
     setIsWindows(/windows/.test(ua));
 
+    const isElectronApp = Boolean(
+      (window as unknown as { desktopRuntime?: { isElectron?: boolean } }).desktopRuntime?.isElectron
+    );
+    if (isElectronApp) {
+      if ('serviceWorker' in navigator) {
+        void navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => {});
+      }
+      return;
+    }
+
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);

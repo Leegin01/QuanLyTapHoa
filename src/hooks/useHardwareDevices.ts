@@ -398,6 +398,7 @@ export function useHardwareDevices(params: {
   const [networkInfo, setNetworkInfo] = useState<{
     hostname: string;
     interfaces: NetworkInterfaceInfo[];
+    localOnlyMode?: boolean;
   }>({ hostname: '', interfaces: [] });
   const [lanPrinters, setLanPrinters] = useState<DiscoveredLanPrinterInfo[]>([]);
   const [lanScanning, setLanScanning] = useState<boolean>(false);
@@ -475,11 +476,13 @@ export function useHardwareDevices(params: {
           ok?: boolean;
           hostname?: string;
           interfaces?: NetworkInterfaceInfo[];
+          localOnlyMode?: boolean;
         };
         if (netData.ok) {
           setNetworkInfo({
             hostname: netData.hostname || '',
             interfaces: Array.isArray(netData.interfaces) ? netData.interfaces : [],
+            localOnlyMode: Boolean(netData.localOnlyMode),
           });
         }
       }

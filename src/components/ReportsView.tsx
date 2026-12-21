@@ -1,22 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
+  BarChart3,
+  Clock,
   Download,
   FolderOpen,
   HardDrive,
-  Laptop,
+  Package,
   Pencil,
   Plus,
   Printer,
   QrCode,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Star,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Upload,
 } from 'lucide-react';
 import { QrCodeSvg } from './QrCodeSvg';
-import { PWAInstallButton } from './WindowsUpdateModal';
+import { SystemEnvPanel } from './SystemEnvPanel';
 import {
   CashbookEntry,
   Customer,
@@ -25,9 +29,23 @@ import {
   QrPaymentProvider,
   StoreBankAccount,
   StoreSettings,
-  mergeProductCategories,
 } from '../types/store';
-import { formatDateTime, formatShortDate, formatVND, getExpiryStatus } from '../utils/format';
+import {
+  ReportPeriod,
+  computeCategoryPerformance,
+  computeDailyRevenueSeries,
+  computeInventoryValuation,
+  computePeakHours,
+  computePeriodSummary,
+  computeTopProducts,
+  filterInvoicesByPeriod,
+} from '../utils/analytics';
+import {
+  downloadCsv,
+  formatDateTime,
+  formatVND,
+  getExpiryStatus,
+} from '../utils/format';
 import {
   QR_PAYMENT_PROVIDERS,
   VIETNAM_BANKS,
@@ -51,16 +69,21 @@ interface ReportsViewProps {
   onOpenHardwareModal?: () => void;
   printerLabel?: string;
   printerConnected?: boolean;
-  onOpenWindowsUpdateModal?: (tab?: 'windows' | 'github') => void;
-  pwaInstallable?: boolean;
-  pwaInstalled?: boolean;
-  pwaIsIOS?: boolean;
-  onTriggerNativeInstall?: () => Promise<boolean>;
+  onOpenWindowsUpdateModal?: () => void;
   localStorageMeta?: LocalStorageMetadata;
   onLinkWindowsFolder?: () => Promise<{ ok: boolean; importedPayload?: string | null; message: string }>;
   onUnlinkWindowsFolder?: () => Promise<void>;
   onOpenWindowsDataFolder?: () => Promise<boolean>;
+  onNavigateInventory?: (filter: 'all' | 'outOfStock' | 'lowStock' | 'expiring') => void;
 }
+
+const REPORT_PERIOD_OPTIONS: Array<{ id: ReportPeriod; label: string }> = [
+  { id: 'today', label: 'Hôm nay' },
+  { id: '7days', label: '7 ngày' },
+  { id: '30days', label: '30 ngày' },
+  { id: 'month', label: 'Tháng này' },
+  { id: 'all', label: 'Tất cả' },
+];
 
 const BANK_GROUPS: Array<{
   key: 'vietnam' | 'digital' | 'wallet' | 'international' | 'thailand';
@@ -87,15 +110,14 @@ export function ReportsView({
   printerLabel,
   printerConnected,
   onOpenWindowsUpdateModal,
-  pwaInstallable = false,
-  pwaInstalled = false,
-  pwaIsIOS = false,
-  onTriggerNativeInstall,
   localStorageMeta,
   onLinkWindowsFolder,
   onUnlinkWindowsFolder,
   onOpenWindowsDataFolder,
+  onNavigateInventory,
 }: ReportsViewProps) {
+  const [period, setPeriod] = useState<ReportPeriod>('all');
+  const [topSortBy, setTopSortBy] = useState<'revenue' | 'quantity'>('revenue');
   const [storeName, setStoreName] = useState(settings.storeName);
   const [phone, setPhone] = useState(settings.phone);
   const [address, setAddress] = useState(settings.address);
@@ -127,148 +149,44 @@ export function ReportsView({
     setAddress(settings.address);
   }, [settings]);
 
-  const activeInvoices = useMemo(
-    () => invoices.filter((i) => i.status !== 'voided'),
-    [invoices]
+  const periodInvoices = useMemo(
+    () => filterInvoicesByPeriod(invoices, period),
+    [invoices, period]
   );
 
-  const metrics = useMemo(() => {
-    const totalRevenue = activeInvoices.reduce((s, i) => s + i.totalAmount, 0);
-    const totalGrossProfit = activeInvoices.reduce(
-      (s, i) => s + (i.totalAmount - i.totalCost),
-      0
-    );
-    const totalExpenses = cashbookEntries
-      .filter((e) => e.type === 'expense')
-      .reduce((s, e) => s + e.amount, 0);
-    const netProfit = totalGrossProfit - totalExpenses;
-    const avgOrder = activeInvoices.length > 0 ? totalRevenue / activeInvoices.length : 0;
-    const totalDebt = customers.reduce((s, c) => s + c.balance, 0);
+  const summary = useMemo(
+    () =>
+      computePeriodSummary({
+        invoices,
+        cashbookEntries,
+        customers,
+        period,
+      }),
+    [invoices, cashbookEntries, customers, period]
+  );
 
-    const todayStr = new Date().toDateString();
-    const todayRevenue = activeInvoices
-      .filter((i) => new Date(i.createdAt).toDateString() === todayStr)
-      .reduce((s, i) => s + i.totalAmount, 0);
+  const chartDaysCount = period === '30days' ? 14 : period === 'month' ? 14 : 7;
 
-    const cashRev = activeInvoices
-      .filter((i) => i.paymentMethod === 'cash')
-      .reduce((s, i) => s + i.totalAmount, 0);
-    const transferRev = activeInvoices
-      .filter((i) => i.paymentMethod === 'transfer')
-      .reduce((s, i) => s + i.totalAmount, 0);
-    const creditRev = activeInvoices
-      .filter((i) => i.paymentMethod === 'credit')
-      .reduce((s, i) => s + i.totalAmount, 0);
-
-    return {
-      totalRevenue,
-      totalGrossProfit,
-      totalExpenses,
-      netProfit,
-      avgOrder,
-      totalDebt,
-      todayRevenue,
-      cashRev,
-      transferRev,
-      creditRev,
-    };
-  }, [activeInvoices, customers, cashbookEntries]);
-
-  const dailySeries = useMemo(() => {
-    const days: Array<{ key: string; label: string; revenue: number }> = [];
-    for (let offset = 6; offset >= 0; offset -= 1) {
-      const d = new Date();
-      d.setDate(d.getDate() - offset);
-      const key = d.toDateString();
-      const revenue = activeInvoices
-        .filter((inv) => new Date(inv.createdAt).toDateString() === key)
-        .reduce((sum, inv) => sum + inv.totalAmount, 0);
-      days.push({
-        key,
-        label: formatShortDate(d.toISOString()),
-        revenue,
-      });
-    }
-    return days;
-  }, [activeInvoices]);
+  const dailySeries = useMemo(
+    () => computeDailyRevenueSeries(invoices, chartDaysCount),
+    [invoices, chartDaysCount]
+  );
 
   const maxDailyRevenue = Math.max(1, ...dailySeries.map((d) => d.revenue));
 
-  const categoryBreakdown = useMemo(() => {
-    const productCategoryMap = new Map<string, string>();
-    for (const p of products) {
-      productCategoryMap.set(p.id, p.category);
-    }
+  const categoryBreakdown = useMemo(
+    () => computeCategoryPerformance(periodInvoices, products),
+    [periodInvoices, products]
+  );
 
-    const totals = new Map<string, { revenue: number; profit: number }>();
-    for (const cat of mergeProductCategories(products)) {
-      totals.set(cat, { revenue: 0, profit: 0 });
-    }
+  const topProducts = useMemo(
+    () => computeTopProducts(periodInvoices, topSortBy, 8),
+    [periodInvoices, topSortBy]
+  );
 
-    for (const inv of activeInvoices) {
-      if (inv.items.length === 0) continue;
-      const lineGrosses = inv.items.map((item) => item.sellPrice * item.quantity);
-      const lineGrossSum = lineGrosses.reduce((s, v) => s + v, 0);
-      const targetDiscount = Math.min(lineGrossSum, Math.max(0, inv.discount || 0));
+  const peakHours = useMemo(() => computePeakHours(periodInvoices), [periodInvoices]);
 
-      let allocatedDiscount = 0;
-      const lineDiscounts = lineGrosses.map((gross, idx) => {
-        if (targetDiscount === 0 || lineGrossSum === 0) return 0;
-        if (idx === lineGrosses.length - 1) {
-          return Math.max(0, targetDiscount - allocatedDiscount);
-        }
-        const share = Math.round((targetDiscount * gross) / lineGrossSum);
-        allocatedDiscount += share;
-        return share;
-      });
-
-      inv.items.forEach((item, idx) => {
-        const cat = productCategoryMap.get(item.productId) ?? 'Khác';
-        const cur = totals.get(cat) ?? { revenue: 0, profit: 0 };
-        const rev = Math.max(0, lineGrosses[idx] - lineDiscounts[idx]);
-        const cost = item.costPrice * item.quantity;
-        const prof = rev - cost;
-        totals.set(cat, { revenue: cur.revenue + rev, profit: cur.profit + prof });
-      });
-    }
-
-    const list = Array.from(totals.entries()).map(([category, vals]) => ({
-      category,
-      revenue: vals.revenue,
-      profit: vals.profit,
-    }));
-    const maxRev = Math.max(1, ...list.map((c) => c.revenue));
-    return list
-      .sort((a, b) => b.revenue - a.revenue)
-      .map((item) => ({
-        ...item,
-        widthPct: item.revenue > 0 ? Math.max(6, Math.round((item.revenue / maxRev) * 100)) : 0,
-      }));
-  }, [activeInvoices, products]);
-
-  const topProducts = useMemo(() => {
-    const map = new Map<
-      string,
-      { key: string; name: string; quantity: number; revenue: number }
-    >();
-    for (const inv of activeInvoices) {
-      for (const item of inv.items) {
-        const key = item.productId.startsWith('custom-') ? `custom:${item.name}` : item.productId;
-        const existing = map.get(key) ?? {
-          key,
-          name: item.name,
-          quantity: 0,
-          revenue: 0,
-        };
-        existing.quantity += item.baseQuantity ?? item.quantity;
-        existing.revenue += item.sellPrice * item.quantity;
-        map.set(key, existing);
-      }
-    }
-    return Array.from(map.values())
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 6);
-  }, [activeInvoices]);
+  const inventoryValuation = useMemo(() => computeInventoryValuation(products), [products]);
 
   const alertProducts = useMemo(
     () =>
@@ -280,6 +198,89 @@ export function ReportsView({
         .sort((a, b) => a.stock - b.stock),
     [products]
   );
+
+  const paymentSplit = useMemo(() => {
+    const total = Math.max(
+      1,
+      summary.cashRevenue + summary.transferRevenue + summary.creditRevenue
+    );
+    const hasRevenue =
+      summary.cashRevenue + summary.transferRevenue + summary.creditRevenue > 0;
+    return [
+      {
+        id: 'cash',
+        label: 'Tiền mặt',
+        amount: summary.cashRevenue,
+        pct: hasRevenue ? Math.round((summary.cashRevenue / total) * 1000) / 10 : 0,
+        barClass: 'bg-emerald-600',
+      },
+      {
+        id: 'transfer',
+        label: 'Chuyển khoản',
+        amount: summary.transferRevenue,
+        pct: hasRevenue ? Math.round((summary.transferRevenue / total) * 1000) / 10 : 0,
+        barClass: 'bg-teal-700',
+      },
+      {
+        id: 'credit',
+        label: 'Ghi nợ',
+        amount: summary.creditRevenue,
+        pct: hasRevenue ? Math.round((summary.creditRevenue / total) * 1000) / 10 : 0,
+        barClass: 'bg-amber-500',
+      },
+    ];
+  }, [summary]);
+
+  const handleExportReportCsv = () => {
+    const periodLabel =
+      REPORT_PERIOD_OPTIONS.find((opt) => opt.id === period)?.label ?? 'Tất cả';
+    const headers = [
+      'Nhóm báo cáo',
+      'Chỉ tiêu / Danh mục / Sản phẩm',
+      'Số lượng / Số đơn',
+      'Doanh thu (đ)',
+      'Giá vốn / Chi phí (đ)',
+      'Lợi nhuận (đ)',
+      'Biên lãi / Tỷ trọng (%)',
+    ];
+    const rows: Array<Array<string | number>> = [
+      ['Tổng quan', `Kỳ báo cáo: ${periodLabel}`, summary.invoiceCount, summary.revenue, summary.totalCost, summary.grossProfit, summary.grossMarginPct],
+      ['Tổng quan', 'Chi phí vận hành', '', '', summary.expenses, -summary.expenses, ''],
+      ['Tổng quan', 'Thu nhập khác', '', summary.otherIncome, '', summary.otherIncome, ''],
+      ['Tổng quan', 'Lợi nhuận ròng', '', '', '', summary.netProfit, ''],
+      ['Thanh toán', 'Tiền mặt', '', summary.cashRevenue, '', '', paymentSplit[0].pct],
+      ['Thanh toán', 'Chuyển khoản', '', summary.transferRevenue, '', '', paymentSplit[1].pct],
+      ['Thanh toán', 'Ghi nợ', '', summary.creditRevenue, '', '', paymentSplit[2].pct],
+      ...categoryBreakdown.map((c) => [
+        'Danh mục',
+        c.category,
+        '',
+        c.revenue,
+        c.cost,
+        c.profit,
+        c.marginPct,
+      ]),
+      ...topProducts.map((p) => [
+        'Sản phẩm nổi bật',
+        p.name,
+        p.quantity,
+        p.revenue,
+        Math.max(0, p.revenue - p.profit),
+        p.profit,
+        p.marginPct,
+      ]),
+      [
+        'Định giá kho',
+        `Tổng ${inventoryValuation.totalSkus} SKU`,
+        inventoryValuation.totalUnits,
+        inventoryValuation.totalRetailValue,
+        inventoryValuation.totalCostValue,
+        inventoryValuation.expectedGrossProfit,
+        inventoryValuation.avgMarginPct,
+      ],
+    ];
+    downloadCsv(`bao-cao-${period}-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
 
   const formQrMeta = getQrProviderMeta(formQrType);
 
@@ -502,124 +503,400 @@ export function ReportsView({
 
   return (
     <div className="space-y-6">
+      {/* Period Toolbar & Export */}
+      <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md w-fit max-w-full">
+          {REPORT_PERIOD_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setPeriod(opt.id)}
+              className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                period === opt.id
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="text-xs text-slate-500 font-mono-tabular">
+            {summary.invoiceCount} đơn hợp lệ
+            {summary.voidedCount > 0 ? ` · ${summary.voidedCount} đã huỷ` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={handleExportReportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Xuất CSV báo cáo
+          </button>
+        </div>
+      </div>
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Doanh thu hôm nay</p>
+          <p className="text-xs text-slate-500">Doanh thu trong kỳ</p>
           <p className="font-mono-tabular text-xl font-bold text-slate-900 mt-1">
-            {formatVND(metrics.todayRevenue)}
+            {formatVND(summary.revenue)}
+          </p>
+          <div className="text-[11px] mt-1 font-mono-tabular flex items-center gap-1.5 flex-wrap">
+            {summary.revenueDeltaPct !== null ? (
+              <span
+                className={`inline-flex items-center gap-0.5 font-semibold ${
+                  summary.revenueDeltaPct >= 0 ? 'text-emerald-700' : 'text-red-600'
+                }`}
+              >
+                {summary.revenueDeltaPct >= 0 ? (
+                  <TrendingUp className="w-3 h-3" />
+                ) : (
+                  <TrendingDown className="w-3 h-3" />
+                )}
+                {summary.revenueDeltaPct >= 0 ? '+' : ''}
+                {summary.revenueDeltaPct}%
+              </span>
+            ) : null}
+            <span className="text-slate-500">
+              {summary.revenueDeltaPct !== null
+                ? 'so với kỳ trước'
+                : `Giảm giá: ${formatVND(summary.totalDiscount)}`}
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <p className="text-xs text-slate-500">Giá trị đơn trung bình</p>
+          <p className="font-mono-tabular text-xl font-bold text-slate-900 mt-1">
+            {formatVND(summary.avgOrderValue)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
-            TB đơn: {formatVND(metrics.avgOrder)} ({activeInvoices.length} đơn)
+            {summary.invoiceCount} hoá đơn · Giảm {formatVND(summary.totalDiscount)}
           </p>
         </div>
+
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Tổng doanh thu ghi nhận</p>
-          <p className="font-mono-tabular text-xl font-bold text-slate-900 mt-1">
-            {formatVND(metrics.totalRevenue)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
-            TM {formatVND(metrics.cashRev)} · CK {formatVND(metrics.transferRev)}
-          </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Lãi gộp &amp; Chi phí vận hành</p>
+          <p className="text-xs text-slate-500">Lãi gộp &amp; Biên lãi</p>
           <p className="font-mono-tabular text-xl font-bold text-teal-700 mt-1">
-            {formatVND(metrics.totalGrossProfit)}
+            {formatVND(summary.grossProfit)}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
-            Chi phí đã chi: {formatVND(metrics.totalExpenses)}
+          <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular whitespace-nowrap">
+            Biên: {summary.grossMarginPct}% · Vốn {formatVND(summary.totalCost)}
           </p>
         </div>
+
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Lợi nhuận ròng thực tế</p>
+          <p className="text-xs text-slate-500">Lợi nhuận ròng</p>
           <p
             className={`font-mono-tabular text-xl font-bold mt-1 ${
-              metrics.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
+              summary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
             }`}
           >
-            {formatVND(metrics.netProfit)}
+            {formatVND(summary.netProfit)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
-            Khách còn nợ: {formatVND(metrics.totalDebt)}
+            Chi {formatVND(summary.expenses)}
+            {summary.otherIncome > 0 ? ` · Thu khác ${formatVND(summary.otherIncome)}` : ''}
+            {` · Nợ ${formatVND(summary.totalDebt)}`}
           </p>
         </div>
       </div>
 
-      {/* 7-Day Revenue Chart + Category Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
-          <div className="flex items-center justify-between mb-5">
+      {/* Inventory Valuation Strip */}
+      <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <Package className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Doanh thu 7 ngày gần nhất</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Chỉ tính hoá đơn hợp lệ chưa huỷ
+              <h2 className="text-sm font-semibold text-slate-900">Định giá tồn kho hiện tại</h2>
+              <p className="text-xs text-slate-500 mt-0.5 font-mono-tabular">
+                {inventoryValuation.totalSkus} SKU · {inventoryValuation.totalUnits} đơn vị tồn
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-7 gap-3 items-end h-52 pt-4 border-b border-slate-200 pb-2">
-            {dailySeries.map((day) => {
-              const heightPct = Math.round((day.revenue / maxDailyRevenue) * 100);
-              return (
-                <div key={day.key} className="flex flex-col items-center justify-end h-full gap-2">
-                  <span className="font-mono-tabular text-[11px] text-slate-500 text-center">
-                    {day.revenue > 0 ? `${Math.round(day.revenue / 1000)}k` : '0'}
-                  </span>
-                  <div className="w-full max-w-[38px] bg-slate-100 rounded-t h-36 flex items-end overflow-hidden">
-                    <div
-                      className="w-full bg-teal-700 rounded-t transition-all"
-                      style={{ height: `${day.revenue > 0 ? Math.max(8, heightPct) : 0}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <div className="grid grid-cols-7 gap-3 pt-2">
-            {dailySeries.map((day) => (
-              <p key={day.key} className="text-center font-mono-tabular text-xs text-slate-500">
-                {day.label}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 lg:gap-6 text-xs">
+            <div>
+              <p className="text-slate-500">Tổng vốn tồn</p>
+              <p className="font-mono-tabular text-sm font-semibold text-slate-900 mt-0.5">
+                {formatVND(inventoryValuation.totalCostValue)}
               </p>
-            ))}
+            </div>
+            <div>
+              <p className="text-slate-500">Giá trị bán dự kiến</p>
+              <p className="font-mono-tabular text-sm font-semibold text-slate-900 mt-0.5">
+                {formatVND(inventoryValuation.totalRetailValue)}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">Lãi gộp tiềm năng</p>
+              <p className="font-mono-tabular text-sm font-semibold text-teal-700 mt-0.5">
+                {formatVND(inventoryValuation.expectedGrossProfit)}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">Biên lãi TB</p>
+              <p className="font-mono-tabular text-sm font-semibold text-emerald-700 mt-0.5">
+                {inventoryValuation.avgMarginPct}%
+              </p>
+            </div>
           </div>
         </div>
 
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
-            <h2 className="text-sm font-semibold text-slate-900">Doanh thu theo danh mục</h2>
+        {(inventoryValuation.outOfStockCount > 0 ||
+          inventoryValuation.lowStockCount > 0 ||
+          inventoryValuation.expiringCount > 0 ||
+          inventoryValuation.expiredCount > 0) && (
+          <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            {inventoryValuation.outOfStockCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigateInventory?.('outOfStock')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded hover:bg-red-100 transition-colors"
+              >
+                <span className="font-mono-tabular font-semibold">
+                  {inventoryValuation.outOfStockCount}
+                </span>
+                hết hàng
+                {onNavigateInventory && <ArrowRight className="w-3 h-3" />}
+              </button>
+            )}
+            {inventoryValuation.lowStockCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigateInventory?.('lowStock')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 transition-colors"
+              >
+                <span className="font-mono-tabular font-semibold">
+                  {inventoryValuation.lowStockCount}
+                </span>
+                sắp hết hàng
+                {onNavigateInventory && <ArrowRight className="w-3 h-3" />}
+              </button>
+            )}
+            {(inventoryValuation.expiringCount > 0 || inventoryValuation.expiredCount > 0) && (
+              <button
+                type="button"
+                onClick={() => onNavigateInventory?.('expiring')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded hover:bg-slate-200 transition-colors"
+              >
+                <span className="font-mono-tabular font-semibold">
+                  {inventoryValuation.expiringCount + inventoryValuation.expiredCount}
+                </span>
+                cận / hết hạn
+                {onNavigateInventory && <ArrowRight className="w-3 h-3" />}
+              </button>
+            )}
           </div>
-          <div className="p-5 space-y-4">
-            {categoryBreakdown.map((item) => (
-              <div key={item.category} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-800">{item.category}</span>
-                  <span className="font-mono-tabular text-slate-600">
-                    {formatVND(item.revenue)} · Lãi{' '}
-                    <strong className="text-emerald-700">{formatVND(item.profit)}</strong>
+        )}
+      </div>
+
+      {/* Daily Revenue Chart + Payment Split & Peak Hours */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
+          <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <BarChart3 className="w-4 h-4 text-teal-700" />
+                Doanh thu {chartDaysCount} ngày gần nhất
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Chỉ tính hoá đơn hợp lệ chưa huỷ · Di chuột vào cột để xem lãi gộp
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <div className="min-w-[420px]">
+              <div
+                className="grid gap-2 items-end h-52 pt-4 border-b border-slate-200 pb-2"
+                style={{ gridTemplateColumns: `repeat(${dailySeries.length}, minmax(0, 1fr))` }}
+              >
+                {dailySeries.map((day) => {
+                  const heightPct = Math.round((day.revenue / maxDailyRevenue) * 100);
+                  return (
+                    <div
+                      key={day.key}
+                      className="flex flex-col items-center justify-end h-full gap-1.5"
+                      title={`${day.label}: Doanh thu ${formatVND(day.revenue)} · Lãi gộp ${formatVND(day.profit)} (${day.orders} đơn)`}
+                    >
+                      <span className="font-mono-tabular text-[10px] text-slate-500 text-center">
+                        {day.revenue > 0 ? `${Math.round(day.revenue / 1000)}k` : '0'}
+                      </span>
+                      <div className="w-full max-w-[36px] bg-slate-100 rounded-t h-36 flex items-end overflow-hidden">
+                        <div
+                          className="w-full bg-teal-700 rounded-t transition-all hover:bg-teal-600"
+                          style={{ height: `${day.revenue > 0 ? Math.max(8, heightPct) : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div
+                className="grid gap-2 pt-2"
+                style={{ gridTemplateColumns: `repeat(${dailySeries.length}, minmax(0, 1fr))` }}
+              >
+                {dailySeries.map((day) => (
+                  <p key={day.key} className="text-center font-mono-tabular text-[11px] text-slate-500">
+                    {day.label}
+                  </p>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 space-y-6">
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5">
+            <h2 className="text-sm font-semibold text-slate-900">Tỷ trọng thanh toán</h2>
+            <div className="w-full h-3 rounded-full overflow-hidden bg-slate-100 flex">
+              {paymentSplit.map((seg) =>
+                seg.pct > 0 ? (
+                  <div
+                    key={seg.id}
+                    className={`h-full ${seg.barClass}`}
+                    style={{ width: `${seg.pct}%` }}
+                    title={`${seg.label}: ${formatVND(seg.amount)} (${seg.pct}%)`}
+                  />
+                ) : null
+              )}
+            </div>
+            <div className="space-y-2">
+              {paymentSplit.map((seg) => (
+                <div key={seg.id} className="flex items-center justify-between text-xs gap-2">
+                  <span className="inline-flex items-center gap-2 text-slate-700">
+                    <span className={`w-2.5 h-2.5 rounded-sm shrink-0 ${seg.barClass}`} />
+                    {seg.label}
+                  </span>
+                  <span className="font-mono-tabular text-slate-900 font-medium">
+                    {formatVND(seg.amount)}{' '}
+                    <span className="text-slate-500 font-normal">({seg.pct}%)</span>
                   </span>
                 </div>
-                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-teal-700 rounded-full"
-                    style={{ width: `${item.widthPct}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-teal-700" />
+                Khung giờ bán chạy
+              </h2>
+              <span className="text-[11px] text-slate-500">Top {Math.min(5, peakHours.length)}</span>
+            </div>
+            <div className="p-4 space-y-2.5">
+              {peakHours.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-3">
+                  Chưa có giao dịch trong kỳ đã chọn.
+                </p>
+              ) : (
+                peakHours.slice(0, 5).map((slot) => (
+                  <div key={slot.hour} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-mono-tabular font-medium text-slate-800">
+                        {slot.label} · {slot.orders} đơn
+                      </span>
+                      <span className="font-mono-tabular text-slate-600">
+                        {formatVND(slot.revenue)}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-teal-600 rounded-full"
+                        style={{ width: `${slot.widthPct}%` }}
+                      />
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Top Selling + Alerts */}
+      {/* Category Performance + Top Selling + Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
-            <h2 className="text-sm font-semibold text-slate-900">Sản phẩm bán chạy</h2>
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">Hiệu suất theo danh mục</h2>
+            <span className="text-[11px] text-slate-500">
+              {categoryBreakdown.length} danh mục
+            </span>
           </div>
-          <div className="divide-y divide-slate-100">
+          <div className="p-5 space-y-3.5 max-h-[340px] overflow-y-auto">
+            {categoryBreakdown.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">Chưa có dữ liệu danh mục.</p>
+            ) : (
+              categoryBreakdown.map((item) => (
+                <div key={item.category} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
+                    <span className="font-medium text-slate-800">
+                      {item.category}{' '}
+                      {item.sharePct > 0 && (
+                        <span className="font-mono-tabular text-slate-400 font-normal">
+                          ({item.sharePct}%)
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono-tabular text-slate-600">
+                      {formatVND(item.revenue)} · Lãi{' '}
+                      <strong className="text-emerald-700">{formatVND(item.profit)}</strong>
+                      {item.revenue > 0 && (
+                        <span className="text-slate-500"> ({item.marginPct}%)</span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-teal-700 rounded-full"
+                      style={{ width: `${item.widthPct}%` }}
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 flex-wrap">
+            <h2 className="text-sm font-semibold text-slate-900">Sản phẩm bán chạy</h2>
+            <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded text-[11px]">
+              <button
+                type="button"
+                onClick={() => setTopSortBy('revenue')}
+                className={`px-2 py-1 rounded font-medium transition-colors ${
+                  topSortBy === 'revenue'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Doanh thu
+              </button>
+              <button
+                type="button"
+                onClick={() => setTopSortBy('quantity')}
+                className={`px-2 py-1 rounded font-medium transition-colors ${
+                  topSortBy === 'quantity'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Số lượng
+              </button>
+            </div>
+          </div>
+          <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
             {topProducts.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-500">Chưa có dữ liệu bán hàng.</p>
+              <p className="py-10 text-center text-xs text-slate-500">
+                Chưa có dữ liệu bán hàng trong kỳ đã chọn.
+              </p>
             ) : (
               topProducts.map((item, idx) => (
                 <div key={item.key} className="px-5 py-3 flex items-center justify-between gap-3">
@@ -628,58 +905,76 @@ export function ReportsView({
                       {idx + 1}. {item.name}
                     </p>
                     <p className="text-xs text-slate-500 font-mono-tabular mt-0.5">
-                      Đã bán: {item.quantity}
+                      Đã bán: {item.quantity} · Biên lãi {item.marginPct}%
                     </p>
                   </div>
-                  <p className="font-mono-tabular text-sm font-semibold text-slate-900 whitespace-nowrap">
-                    {formatVND(item.revenue)}
-                  </p>
+                  <div className="text-right shrink-0">
+                    <p className="font-mono-tabular text-sm font-semibold text-slate-900 whitespace-nowrap">
+                      {formatVND(item.revenue)}
+                    </p>
+                    <p className="font-mono-tabular text-[11px] text-emerald-700 whitespace-nowrap">
+                      Lãi {formatVND(item.profit)}
+                    </p>
+                  </div>
                 </div>
               ))
             )}
           </div>
         </div>
+      </div>
 
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Cảnh báo tồn kho &amp; hạn sử dụng
-            </h2>
+      {/* Stock & Expiry Alerts Card */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-wrap">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Cảnh báo tồn kho &amp; hạn sử dụng
+          </h2>
+          <div className="flex items-center gap-3">
             <span className="text-xs font-mono-tabular text-slate-500">
               {alertProducts.length} mặt hàng
             </span>
-          </div>
-          <div className="divide-y divide-slate-100 max-h-[300px] overflow-y-auto">
-            {alertProducts.length === 0 ? (
-              <p className="py-8 text-center text-xs text-slate-500">
-                Tất cả mặt hàng đều đủ tồn kho và còn hạn dài.
-              </p>
-            ) : (
-              alertProducts.map((p) => {
-                const exp = getExpiryStatus(p.expiryDate);
-                return (
-                  <div key={p.id} className="px-5 py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 truncate">{p.name}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {p.category}
-                        {exp.tone === 'warning' || exp.tone === 'danger'
-                          ? ` · HSD: ${exp.label}`
-                          : ` · Ngưỡng ${p.minStock} ${p.unit}`}
-                      </p>
-                    </div>
-                    <span
-                      className={`font-mono-tabular text-xs font-semibold whitespace-nowrap ${
-                        p.stock <= 0 || exp.tone === 'danger' ? 'text-red-600' : 'text-amber-600'
-                      }`}
-                    >
-                      Còn {p.stock} {p.unit}
-                    </span>
-                  </div>
-                );
-              })
+            {onNavigateInventory && alertProducts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigateInventory('lowStock')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-800"
+              >
+                Mở Kho hàng
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             )}
           </div>
+        </div>
+        <div className="divide-y divide-slate-100 max-h-[260px] overflow-y-auto">
+          {alertProducts.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-500">
+              Tất cả mặt hàng đều đủ tồn kho và còn hạn dài.
+            </p>
+          ) : (
+            alertProducts.map((p) => {
+              const exp = getExpiryStatus(p.expiryDate);
+              return (
+                <div key={p.id} className="px-5 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 truncate">{p.name}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {p.category}
+                      {exp.tone === 'warning' || exp.tone === 'danger'
+                        ? ` · HSD: ${exp.label}`
+                        : ` · Ngưỡng ${p.minStock} ${p.unit}`}
+                    </p>
+                  </div>
+                  <span
+                    className={`font-mono-tabular text-xs font-semibold whitespace-nowrap ${
+                      p.stock <= 0 || exp.tone === 'danger' ? 'text-red-600' : 'text-amber-600'
+                    }`}
+                  >
+                    Còn {p.stock} {p.unit}
+                  </span>
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -752,7 +1047,7 @@ export function ReportsView({
           <div className="pt-4 border-t border-slate-200 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h3 className="text-xs font-semibold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+                <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                   <QrCode className="w-3.5 h-3.5 text-teal-700" />
                   Tài khoản nhận thanh toán QR ({configuredAccounts.length})
                 </h3>
@@ -1062,28 +1357,27 @@ export function ReportsView({
           <div className="border-b border-slate-200 pb-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
-                Lưu trữ cục bộ trên máy Windows &amp; Hệ thống
+                Lưu trữ dữ liệu &amp; Hệ thống
               </h2>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
-                <ShieldCheck className="w-3 h-3" />
-                100% nội bộ
+              <span className="text-[11px] font-medium text-emerald-700 whitespace-nowrap">
+                Lưu nội bộ
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Toàn bộ dữ liệu bán hàng, kho, công nợ được lưu ngay trên bộ nhớ máy tính Windows, không lưu lên server.
+              Toàn bộ dữ liệu bán hàng, kho, công nợ được lưu ngay trên bộ nhớ máy tính, không lưu lên server ngoài.
             </p>
           </div>
 
-          {/* Windows Local Storage Status Box */}
+          {/* Local Storage Status Box */}
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
             <div className="flex items-start gap-2.5">
               <HardDrive className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-xs font-semibold text-slate-900">
                   {localStorageMeta?.mode === 'electron_disk'
-                    ? 'Đang lưu trực tiếp vào ổ đĩa máy Windows (.exe)'
+                    ? 'Đang lưu trực tiếp vào ổ đĩa trên máy'
                     : localStorageMeta?.mode === 'windows_folder'
-                      ? `Đang đồng bộ trực tiếp vào thư mục Windows: "${localStorageMeta.folderName}"`
+                      ? `Đang đồng bộ trực tiếp vào thư mục: "${localStorageMeta.folderName}"`
                       : 'Đang lưu cục bộ trên bộ nhớ máy tính này'}
                 </p>
                 {localStorageMeta?.storeFilePath && (
@@ -1189,12 +1483,12 @@ export function ReportsView({
           <div className="pt-3 border-t border-slate-200 space-y-2.5">
             <div>
               <p className="text-xs font-semibold text-slate-800">
-                Thiết bị quầy, Cài đặt Windows &amp; Cập nhật hệ thống
+                Thiết bị quầy &amp; Cập nhật hệ thống
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 {printerConnected
                   ? `Máy in đang kết nối: ${printerLabel}`
-                  : printerLabel || 'Cập nhật phần mềm trực tiếp từ github.com/Leegin01/QuanLyTapHoa'}
+                  : printerLabel || 'Kiểm tra và cập nhật phiên bản phần mềm mới nhất'}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1209,33 +1503,14 @@ export function ReportsView({
                 </button>
               )}
               {onOpenWindowsUpdateModal && (
-                <>
-                  {pwaInstallable && onTriggerNativeInstall ? (
-                    <PWAInstallButton
-                      isInstallable={pwaInstallable}
-                      isInstalled={pwaInstalled}
-                      isIOS={pwaIsIOS}
-                      onInstallPrompt={onTriggerNativeInstall}
-                      onOpenInstallModal={() => onOpenWindowsUpdateModal('windows')}
-                    />
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => onOpenWindowsUpdateModal('windows')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100"
-                  >
-                    <Laptop className="w-3.5 h-3.5" />
-                    Cài đặt Windows (.exe)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenWindowsUpdateModal('github')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Cập nhật hệ thống (GitHub)
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => onOpenWindowsUpdateModal()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Cập nhật hệ thống
+                </button>
               )}
             </div>
           </div>
@@ -1258,6 +1533,8 @@ export function ReportsView({
           </div>
         </div>
       </div>
+
+      <SystemEnvPanel />
     </div>
   );
 }

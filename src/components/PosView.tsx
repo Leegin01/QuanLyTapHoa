@@ -294,9 +294,13 @@ export function PosView({
     [cartLines]
   );
 
+  const normalizedPercentStr = discountInput
+    .replace(/,/g, '.')
+    .replace(/[^0-9.]/g, '')
+    .replace(/(\..*)\./g, '$1');
   const rawDiscountNum =
     discountMode === 'percent'
-      ? Math.max(0, Number.parseFloat(discountInput.replace(/,/g, '.').replace(/[^0-9.]/g, '')) || 0)
+      ? Math.max(0, Number.parseFloat(normalizedPercentStr) || 0)
       : Math.max(0, Number(discountInput.replace(/[^\d]/g, '')) || 0);
   const parsedDiscount =
     discountMode === 'percent'
@@ -544,10 +548,11 @@ export function PosView({
     });
   }, [autoCheckoutAndPrintOnBankPayment, paymentMethod, matchedBankPayment]);
 
+  const handleParkOrderRef = useRef<() => void>(() => {});
   const anyModalOpenRef = useRef(false);
   anyModalOpenRef.current = modalOpen || customModalOpen || quickCustomerOpen;
 
-  // POS keyboard shortcuts: F2 (Focus search), F9 (Complete sale)
+  // POS keyboard shortcuts: F2 (Focus search), F8 (Park order), F9 (Complete sale)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || anyModalOpenRef.current) return;
@@ -555,6 +560,9 @@ export function PosView({
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        handleParkOrderRef.current();
       } else if (e.key === 'F9') {
         e.preventDefault();
         handleCheckoutRef.current();
@@ -690,6 +698,7 @@ export function PosView({
     setNote('');
     setErrorMsg('');
   };
+  handleParkOrderRef.current = handleParkOrder;
 
   const handleResumeOrder = (parkedId: string) => {
     const resumed = onResumeParkedOrder(parkedId);
@@ -1071,6 +1080,7 @@ export function PosView({
                 type="button"
                 onClick={handleParkOrder}
                 className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800 transition-colors"
+                title="Giữ đơn tạm thời (F8)"
               >
                 <PauseCircle className="w-3.5 h-3.5" />
                 Giữ đơn
@@ -1090,6 +1100,9 @@ export function PosView({
             </div>
           )}
         </div>
+        <p className="text-[11px] text-slate-500 font-mono-tabular -mt-2">
+          Phím tắt: F2 tìm · F8 giữ đơn · F9 thanh toán · Ctrl+K nhanh
+        </p>
 
         {cartLines.length === 0 ? (
           <div className="py-10 text-center border-b border-slate-200">

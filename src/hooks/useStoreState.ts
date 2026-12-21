@@ -601,7 +601,10 @@ export function useStoreState() {
   const lastPersistedStateRef = useRef<PersistedState>(state);
   const saveRevisionRef = useRef(1);
 
-  const flushPersistState = (target: PersistedState = stateRef.current) => {
+  const flushPersistState = (
+    target: PersistedState = stateRef.current,
+    opts?: { sync?: boolean }
+  ) => {
     if (persistTimerRef.current !== null) {
       window.clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
@@ -619,7 +622,7 @@ export function useStoreState() {
       );
     }
 
-    void persistToLocalWindowsStorage(serialized).then((res) => {
+    void persistToLocalWindowsStorage(serialized, opts).then((res) => {
       if (res.ok) {
         setLocalStorageMeta((prev) => ({
           ...prev,
@@ -691,7 +694,7 @@ export function useStoreState() {
   }, [state]);
 
   useEffect(() => {
-    const flushNow = () => flushPersistState(stateRef.current);
+    const flushNow = () => flushPersistState(stateRef.current, { sync: true });
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         flushNow();

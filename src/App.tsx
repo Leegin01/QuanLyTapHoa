@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -10,9 +10,11 @@ import {
   LogOut,
   Menu,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Printer,
   ReceiptText,
-  RefreshCw,
+  Search,
   ShieldCheck,
   ShoppingCart,
   Store,
@@ -21,31 +23,64 @@ import {
   X,
 } from 'lucide-react';
 import { getStoreBankAccounts } from './utils/vietqr';
-import { CameraScannerModal } from './components/CameraScannerModal';
-import { CashbookView } from './components/CashbookView';
+import { CommandPalette } from './components/CommandPalette';
 import { CreditLedgerView } from './components/CreditLedgerView';
-import { EInvoiceView } from './components/EInvoiceView';
-import { GuideView } from './components/GuideView';
-import { HardwareModal, type HardwareTab } from './components/HardwareModal';
+import type { HardwareTab } from './components/HardwareModal';
 import { InventoryView } from './components/InventoryView';
-import { InvoicesView } from './components/InvoicesView';
 import { LoginScreen } from './components/LoginScreen';
 import { OperatorSwitchModal } from './components/OperatorSwitchModal';
 import { PosView } from './components/PosView';
 import { ReceiptModal } from './components/ReceiptModal';
-import { ReportsView } from './components/ReportsView';
-import { StaffShiftView } from './components/StaffShiftView';
 import { TransferQrModal } from './components/TransferQrModal';
-import {
-  OfflineIndicator,
-  WindowsUpdateModal,
-} from './components/WindowsUpdateModal';
+import { OfflineIndicator } from './components/WindowsUpdateModal';
 import { playScanBeepSound, useHardwareDevices } from './hooks/useHardwareDevices';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { useStoreState } from './hooks/useStoreState';
 import { ActiveView, Invoice, StaffPermission } from './types/store';
 import { findProductMatchByScannedCode } from './utils/barcode';
 import { formatTimeOnly, formatVND } from './utils/format';
+import {
+  SIDEBAR_COLLAPSED_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH,
+  clampSidebarWidth,
+  resolveSidebarDragState,
+} from './utils/sidebarLayout';
+
+const CameraScannerModal = lazy(() =>
+  import('./components/CameraScannerModal').then((m) => ({ default: m.CameraScannerModal }))
+);
+const CashbookView = lazy(() =>
+  import('./components/CashbookView').then((m) => ({ default: m.CashbookView }))
+);
+const EInvoiceView = lazy(() =>
+  import('./components/EInvoiceView').then((m) => ({ default: m.EInvoiceView }))
+);
+const GuideView = lazy(() =>
+  import('./components/GuideView').then((m) => ({ default: m.GuideView }))
+);
+const HardwareModal = lazy(() =>
+  import('./components/HardwareModal').then((m) => ({ default: m.HardwareModal }))
+);
+const InvoicesView = lazy(() =>
+  import('./components/InvoicesView').then((m) => ({ default: m.InvoicesView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const StaffShiftView = lazy(() =>
+  import('./components/StaffShiftView').then((m) => ({ default: m.StaffShiftView }))
+);
+const WindowsUpdateModal = lazy(() =>
+  import('./components/WindowsUpdateModal').then((m) => ({ default: m.WindowsUpdateModal }))
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-500">
+      Đang tải phân hệ...
+    </div>
+  );
+}
 
 const NAV_ITEMS: Array<{
   id: ActiveView;
@@ -77,6 +112,8 @@ const VIEW_TITLES: Record<ActiveView, string> = {
 };
 
 const AUTH_SESSION_STORAGE_KEY = 'quan_ly_tap_hoa_auth_staff_id';
+const SIDEBAR_WIDTH_STORAGE_KEY = 'quan_ly_tap_hoa_sidebar_width';
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'quan_ly_tap_hoa_sidebar_collapsed';
 
 function readAuthStaffSession(): string | null {
   try {
@@ -87,12 +124,34 @@ function readAuthStaffSession(): string | null {
   }
 }
 
+function readInitialSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
+    return Number.isFinite(raw) && raw > 0 ? clampSidebarWidth(raw) : SIDEBAR_DEFAULT_WIDTH;
+  } catch {
+    return SIDEBAR_DEFAULT_WIDTH;
+  }
+}
+
+function readInitialSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function App() {
   const [activeView, setActiveView] = useState<ActiveView>('pos');
   const [authenticatedStaffId, setAuthenticatedStaffId] = useState<string | null>(
     readAuthStaffSession
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const sidebarWidthRef = useRef(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [transferQrSlip, setTransferQrSlip] = useState<{
     amount: number;
@@ -106,7 +165,11 @@ export function App() {
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [operatorModalOpen, setOperatorModalOpen] = useState(false);
   const [windowsModalOpen, setWindowsModalOpen] = useState(false);
-  const [windowsModalTab, setWindowsModalTab] = useState<'windows' | 'github'>('windows');
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [inventoryAlertSeed, setInventoryAlertSeed] = useState<{
+    filter: 'all' | 'outOfStock' | 'lowStock' | 'expiring';
+    seq: number;
+  }>({ filter: 'all', seq: 0 });
   const [resetEpoch, setResetEpoch] = useState(0);
   const [inventoryScanEvent, setInventoryScanEvent] = useState<{
     code: string;
@@ -127,12 +190,99 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sidebarCollapsed]);
+
+  const handleStartSidebarResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    setIsResizingSidebar(true);
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const next = resolveSidebarDragState(moveEvent.clientX, sidebarWidthRef.current);
+      setSidebarCollapsed(next.collapsed);
+      if (!next.collapsed) {
+        setSidebarWidth(next.expandedWidth);
+      }
+    };
+
+    const stopResize = () => {
+      setIsResizingSidebar(false);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', stopResize);
+      window.removeEventListener('pointercancel', stopResize);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', stopResize);
+    window.addEventListener('pointercancel', stopResize);
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
     };
   }, []);
+
+  // Global keyboard shortcuts: Ctrl+K / Cmd+K quick palette, Escape closes top-most modal
+  useEffect(() => {
+    if (!authenticatedStaffId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+        } else if (cameraModalOpen) {
+          setCameraModalOpen(false);
+        } else if (hardwareModalOpen) {
+          setHardwareModalOpen(false);
+        } else if (windowsModalOpen) {
+          setWindowsModalOpen(false);
+        } else if (operatorModalOpen) {
+          setOperatorModalOpen(false);
+        } else if (resetModalOpen) {
+          setResetModalOpen(false);
+        } else if (transferQrSlip) {
+          setTransferQrSlip(null);
+        } else if (selectedReceiptId) {
+          setSelectedReceiptId(null);
+        } else if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    authenticatedStaffId,
+    commandPaletteOpen,
+    cameraModalOpen,
+    hardwareModalOpen,
+    windowsModalOpen,
+    operatorModalOpen,
+    resetModalOpen,
+    transferQrSlip,
+    selectedReceiptId,
+    mobileMenuOpen,
+  ]);
 
   const store = useStoreState();
 
@@ -528,18 +678,70 @@ export function App() {
     );
   }
 
+  const effectiveSidebarWidth = sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth;
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-slate-200">
-        <div className="h-14 px-5 flex items-center gap-2.5 border-b border-slate-200">
-          <Store className="w-5 h-5 text-teal-700 shrink-0" />
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 truncate">
-            {store.settings.storeName}
-          </span>
+      {/* Desktop Collapsible & Resizable Sidebar */}
+      <aside
+        aria-label="Thanh menu điều hướng"
+        style={{ width: `${effectiveSidebarWidth}px` }}
+        className={`hidden md:flex md:flex-col md:sticky md:top-0 md:h-screen shrink-0 relative bg-white border-r border-slate-200 ${
+          isResizingSidebar ? 'select-none' : 'transition-[width] duration-150 ease-out'
+        }`}
+      >
+        <div
+          className={`h-14 flex items-center border-b border-slate-200 ${
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-between gap-2 px-4'
+          }`}
+        >
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2 min-w-0">
+              <Store className="w-5 h-5 text-teal-700 shrink-0" />
+              <span className="font-display text-base font-bold tracking-tight text-slate-900 truncate">
+                {store.settings.storeName}
+              </span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+            title={sidebarCollapsed ? 'Mở rộng thanh menu' : 'Thu gọn thanh menu'}
+            aria-label={sidebarCollapsed ? 'Mở rộng thanh menu' : 'Thu gọn thanh menu'}
+            aria-expanded={!sidebarCollapsed}
+            className="p-1.5 text-slate-500 hover:text-teal-800 hover:bg-slate-100 rounded-md transition-colors shrink-0"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <nav className={`flex-1 space-y-1 overflow-y-auto overflow-x-hidden ${sidebarCollapsed ? 'p-2' : 'p-3'}`}>
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            title="Tìm nhanh (Ctrl+K)"
+            aria-label="Tìm nhanh"
+            className={`w-full mb-2 flex items-center rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors ${
+              sidebarCollapsed
+                ? 'justify-center px-2 py-2'
+                : 'justify-between px-3 py-2'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              {!sidebarCollapsed && <span className="truncate">Tìm nhanh...</span>}
+            </span>
+            {!sidebarCollapsed && (
+              <kbd className="font-mono-tabular text-[10px] px-1.5 py-0.5 bg-white border border-slate-200 rounded text-slate-500 shrink-0">
+                Ctrl+K
+              </kbd>
+            )}
+          </button>
+
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeView === item.id;
@@ -548,18 +750,30 @@ export function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectView(item.id)}
-                className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                title={item.label}
+                aria-label={item.label}
+                className={`w-full relative flex items-center rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
+                  sidebarCollapsed
+                    ? 'justify-center px-2 py-2.5'
+                    : 'justify-between px-3 py-2.5'
+                } ${
                   active
                     ? 'bg-teal-50 text-teal-800'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <span className="flex items-center gap-2.5">
+                <span className="flex items-center gap-2.5 min-w-0">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                 </span>
                 {item.id === 'inventory' && lowStockCount > 0 && (
-                  <span className="font-mono-tabular text-xs text-amber-700 font-semibold">
+                  <span
+                    className={
+                      sidebarCollapsed
+                        ? 'absolute top-1 right-1 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-amber-100 font-mono-tabular text-[10px] text-amber-800 font-semibold'
+                        : 'font-mono-tabular text-xs text-amber-700 font-semibold shrink-0 ml-2'
+                    }
+                  >
                     {lowStockCount}
                   </span>
                 )}
@@ -568,40 +782,62 @@ export function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-2">
-          <div className="space-y-1">
-            <p className="font-medium text-slate-700 truncate">{store.settings.storeName}</p>
-            <p className="truncate">
-              HĐĐT: {store.eInvoiceConfig.provider.toUpperCase()} · MST{' '}
-              <span className="font-mono-tabular">
-                {store.eInvoiceConfig.sellerTaxCode || 'Chưa nhập'}
-              </span>
-            </p>
-            <p className="text-[11px] text-emerald-700 truncate">
-              Lưu cục bộ trên máy Windows
-            </p>
-          </div>
-          {store.hasPermission('reports') && (
-            <button
-              type="button"
-              onClick={() => {
-                setWindowsModalTab('github');
-                setWindowsModalOpen(true);
-              }}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100 transition-colors"
-            >
-              <RefreshCw className="w-3 h-3 text-teal-700" />
-              Cập nhật hệ thống
-            </button>
+        <div
+          className={`border-t border-slate-200 text-xs text-slate-500 space-y-2 ${
+            sidebarCollapsed ? 'p-2' : 'p-4'
+          }`}
+        >
+          {!sidebarCollapsed && (
+            <div className="space-y-1">
+              <p className="font-medium text-slate-700 truncate">{store.settings.storeName}</p>
+              <p className="truncate">
+                HĐĐT: {store.eInvoiceConfig.provider.toUpperCase()} · MST{' '}
+                <span className="font-mono-tabular">
+                  {store.eInvoiceConfig.sellerTaxCode || 'Chưa nhập'}
+                </span>
+              </p>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition-colors"
-          >
-            <LogOut className="w-3 h-3" />
-            Đăng xuất ({store.currentStaff.name})
-          </button>
+        </div>
+
+        {/* Drag-to-resize right handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Kéo để thay đổi độ rộng thanh menu"
+          aria-valuenow={effectiveSidebarWidth}
+          aria-valuemin={SIDEBAR_COLLAPSED_WIDTH}
+          aria-valuemax={380}
+          tabIndex={0}
+          onPointerDown={handleStartSidebarResize}
+          onDoubleClick={() => setSidebarCollapsed((prev) => !prev)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              if (!sidebarCollapsed && sidebarWidth <= 190) {
+                setSidebarCollapsed(true);
+              } else if (!sidebarCollapsed) {
+                setSidebarWidth((w) => clampSidebarWidth(w - 16));
+              }
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              if (sidebarCollapsed) {
+                setSidebarCollapsed(false);
+              } else {
+                setSidebarWidth((w) => clampSidebarWidth(w + 16));
+              }
+            }
+          }}
+          title="Kéo trái/phải để thu gọn hoặc kéo rộng menu · Nhấp đúp để thu gọn/mở rộng"
+          className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize z-20 group flex items-center justify-center touch-none"
+        >
+          <div
+            className={`w-0.5 h-full transition-colors ${
+              isResizingSidebar
+                ? 'bg-teal-600'
+                : 'bg-transparent group-hover:bg-teal-500/70'
+            }`}
+          />
         </div>
       </aside>
 
@@ -647,38 +883,28 @@ export function App() {
                 );
               })}
             </nav>
-            <div className="p-3 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Đăng xuất ({store.currentStaff.name})
-              </button>
-            </div>
           </aside>
         </div>
       )}
 
       {/* Main Content */}
-      <div className="flex-1 md:pl-60 flex flex-col min-w-0">
-        <header className="h-14 sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="h-14 sticky top-0 z-30 bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-md"
+              className="md:hidden shrink-0 p-1.5 text-slate-600 hover:text-slate-900 rounded-md"
               aria-label="Mở menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="font-display text-base font-semibold text-slate-900 truncate">
+            <h1 className="font-display text-sm sm:text-base font-semibold text-slate-900 truncate min-w-0">
               {VIEW_TITLES[activeView]}
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {(store.hasPermission('pos') ||
               store.hasPermission('reports') ||
               store.hasPermission('cashbook')) && (
@@ -709,45 +935,50 @@ export function App() {
             <button
               type="button"
               onClick={() => setOperatorModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
               title="Đổi nhân viên trực hoặc khoá ca bằng PIN"
+              aria-label={`Đổi nhân viên (${store.currentStaff.name})`}
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
-              <span className="max-w-[110px] truncate">{store.currentStaff.name}</span>
+              <ShieldCheck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="hidden sm:inline max-w-[110px] truncate">
+                {store.currentStaff.name}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={handleLogout}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap shrink-0"
               title="Đăng xuất về màn hình đăng nhập"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Đăng xuất</span>
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>Đăng xuất</span>
             </button>
 
             {activeView === 'pos' ? (
               <button
                 type="button"
                 onClick={() => openHardwareModal('receipt')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                aria-label="Thiết bị quầy"
               >
-                <Printer className="w-3.5 h-3.5 text-teal-700" />
+                <Printer className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                 <span className="hidden sm:inline">Thiết bị quầy</span>
               </button>
             ) : store.hasPermission('pos') ? (
               <button
                 type="button"
                 onClick={() => handleSelectView('pos')}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors whitespace-nowrap"
+                className="px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
               >
-                Mở quầy bán hàng
+                <span className="sm:hidden">Bán hàng</span>
+                <span className="hidden sm:inline">Mở quầy bán hàng</span>
               </button>
             ) : null}
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-4">
+        <main className="flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-4 overflow-x-auto">
           {store.storageWarning && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2 text-xs text-amber-900">
@@ -867,7 +1098,8 @@ export function App() {
                   cameraModalOpen ||
                   resetModalOpen ||
                   operatorModalOpen ||
-                  windowsModalOpen
+                  windowsModalOpen ||
+                  commandPaletteOpen
               )}
               hideCameraScanner={devices.shouldHideCameraScanner}
               hidAutoBurstFlush={devices.hardware.hidAutoBurstFlush}
@@ -924,27 +1156,33 @@ export function App() {
               hideCameraScanner={devices.shouldHideCameraScanner}
               hidAutoBurstFlush={devices.hardware.hidAutoBurstFlush}
               onNotifyPhysicalScanner={(code) => devices.notifyHidScannerActivity(code)}
+              initialAlertFilter={inventoryAlertSeed.filter}
+              initialAlertFilterSeq={inventoryAlertSeed.seq}
             />
           )}
 
           {activeView === 'invoices' && (
-            <InvoicesView
-              key={`invoices-${resetEpoch}`}
-              invoices={store.invoices}
-              onViewInvoice={(invoice) => setSelectedReceiptId(invoice.id)}
-              onPrintInvoice={handleQuickPrintInvoice}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <InvoicesView
+                key={`invoices-${resetEpoch}`}
+                invoices={store.invoices}
+                onViewInvoice={(invoice) => setSelectedReceiptId(invoice.id)}
+                onPrintInvoice={handleQuickPrintInvoice}
+              />
+            </Suspense>
           )}
 
           {activeView === 'einvoice' && (
-            <EInvoiceView
-              key={`einvoice-${resetEpoch}`}
-              config={store.eInvoiceConfig}
-              settings={store.settings}
-              invoices={store.invoices}
-              onUpdateConfig={store.updateEInvoiceConfig}
-              onIssueEInvoice={store.issueEInvoice}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <EInvoiceView
+                key={`einvoice-${resetEpoch}`}
+                config={store.eInvoiceConfig}
+                settings={store.settings}
+                invoices={store.invoices}
+                onUpdateConfig={store.updateEInvoiceConfig}
+                onIssueEInvoice={store.issueEInvoice}
+              />
+            </Suspense>
           )}
 
           {activeView === 'credit' && (
@@ -960,6 +1198,14 @@ export function App() {
               onRecordDebtPayment={store.recordDebtPayment}
               onPrintTransferQr={(p) => void handlePrintTransferQr(p)}
               recentBankPayments={devices.recentBankPayments}
+              consumedBankEventIds={devices.consumedBankEventIds}
+              onConsumeBankEvent={devices.markBankPaymentConsumed}
+              hasAnnouncedBankEvent={devices.hasAnnouncedBankEvent}
+              payosConfigured={Boolean(devices.payosStatus?.configured)}
+              usePayosDynamicQr={devices.hardware.usePayosDynamicQr}
+              onCreatePayOSQr={devices.createPayOSQr}
+              onCheckPayOSStatus={devices.checkPayOSOrderStatus}
+              onOpenPayOSSetup={() => openHardwareModal('speaker')}
               onPaymentCollected={({ amount, paymentMethod, customerName, skipSpeaker }) => {
                 if (skipSpeaker) return;
                 void devices.announcePaymentReceived({
@@ -973,87 +1219,92 @@ export function App() {
           )}
 
           {activeView === 'cashbook' && (
-            <CashbookView
-              key={`cashbook-${resetEpoch}`}
-              invoices={store.invoices}
-              debtTransactions={store.debtTransactions}
-              cashbookEntries={store.cashbookEntries}
-              shiftClosings={store.shiftClosings}
-              activeShift={store.activeShift}
-              currentStaff={store.currentStaff}
-              settings={store.settings}
-              onAddEntry={store.addCashbookEntry}
-              onDeleteEntry={store.deleteCashbookEntry}
-              onCheckInShift={store.checkInShift}
-              onCloseShift={store.closeShift}
-              onUpdateOpeningCash={store.updateOpeningCash}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <CashbookView
+                key={`cashbook-${resetEpoch}`}
+                invoices={store.invoices}
+                debtTransactions={store.debtTransactions}
+                cashbookEntries={store.cashbookEntries}
+                shiftClosings={store.shiftClosings}
+                activeShift={store.activeShift}
+                currentStaff={store.currentStaff}
+                settings={store.settings}
+                onAddEntry={store.addCashbookEntry}
+                onDeleteEntry={store.deleteCashbookEntry}
+                onCheckInShift={store.checkInShift}
+                onCloseShift={store.closeShift}
+                onUpdateOpeningCash={store.updateOpeningCash}
+              />
+            </Suspense>
           )}
 
           {activeView === 'staff' && (
-            <StaffShiftView
-              key={`staff-${resetEpoch}`}
-              staffMembers={store.staffMembers}
-              currentStaff={store.currentStaff}
-              canManageStaff={store.hasPermission('staffAdmin')}
-              canManageCashbook={store.hasPermission('cashbook')}
-              activeShift={store.activeShift}
-              shiftClosings={store.shiftClosings}
-              invoices={store.invoices}
-              debtTransactions={store.debtTransactions}
-              cashbookEntries={store.cashbookEntries}
-              settings={store.settings}
-              onOpenSwitchModal={() => setOperatorModalOpen(true)}
-              onLogout={handleLogout}
-              onCheckInShift={store.checkInShift}
-              onCloseShift={store.closeShift}
-              onAddStaffMember={store.addStaffMember}
-              onUpdateStaffMember={store.updateStaffMember}
-              onDeleteStaffMember={store.deleteStaffMember}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <StaffShiftView
+                key={`staff-${resetEpoch}`}
+                staffMembers={store.staffMembers}
+                currentStaff={store.currentStaff}
+                canManageStaff={store.hasPermission('staffAdmin')}
+                canManageCashbook={store.hasPermission('cashbook')}
+                activeShift={store.activeShift}
+                shiftClosings={store.shiftClosings}
+                invoices={store.invoices}
+                debtTransactions={store.debtTransactions}
+                cashbookEntries={store.cashbookEntries}
+                settings={store.settings}
+                onOpenSwitchModal={() => setOperatorModalOpen(true)}
+                onCheckInShift={store.checkInShift}
+                onCloseShift={store.closeShift}
+                onAddStaffMember={store.addStaffMember}
+                onUpdateStaffMember={store.updateStaffMember}
+                onDeleteStaffMember={store.deleteStaffMember}
+              />
+            </Suspense>
           )}
 
           {activeView === 'reports' && (
-            <ReportsView
-              key={`reports-${resetEpoch}`}
-              products={store.products}
-              invoices={store.invoices}
-              customers={store.customers}
-              cashbookEntries={store.cashbookEntries}
-              settings={store.settings}
-              onUpdateSettings={store.updateSettings}
-              onExportBackup={store.exportBackupJson}
-              onImportBackup={handleImportBackup}
-              onOpenResetModal={() => setResetModalOpen(true)}
-              onOpenHardwareModal={() => openHardwareModal('receipt')}
-              printerLabel={devices.printerLabel}
-              printerConnected={devices.printerConnected}
-              onOpenWindowsUpdateModal={(tab = 'windows') => {
-                setWindowsModalTab(tab);
-                setWindowsModalOpen(true);
-              }}
-              pwaInstallable={pwa.isInstallable}
-              pwaInstalled={pwa.isInstalled}
-              pwaIsIOS={pwa.isIOS}
-              onTriggerNativeInstall={pwa.install}
-              localStorageMeta={store.localStorageMeta}
-              onLinkWindowsFolder={store.linkWindowsBackupFolder}
-              onUnlinkWindowsFolder={store.unlinkWindowsBackupFolder}
-              onOpenWindowsDataFolder={store.openWindowsDataFolder}
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <ReportsView
+                key={`reports-${resetEpoch}`}
+                products={store.products}
+                invoices={store.invoices}
+                customers={store.customers}
+                cashbookEntries={store.cashbookEntries}
+                settings={store.settings}
+                onUpdateSettings={store.updateSettings}
+                onExportBackup={store.exportBackupJson}
+                onImportBackup={handleImportBackup}
+                onOpenResetModal={() => setResetModalOpen(true)}
+                onOpenHardwareModal={() => openHardwareModal('receipt')}
+                printerLabel={devices.printerLabel}
+                printerConnected={devices.printerConnected}
+                onOpenWindowsUpdateModal={() => setWindowsModalOpen(true)}
+                localStorageMeta={store.localStorageMeta}
+                onLinkWindowsFolder={store.linkWindowsBackupFolder}
+                onUnlinkWindowsFolder={store.unlinkWindowsBackupFolder}
+                onOpenWindowsDataFolder={store.openWindowsDataFolder}
+                onNavigateInventory={(filter) => {
+                  if (!store.hasPermission('inventory')) return;
+                  setInventoryAlertSeed((prev) => ({ filter, seq: prev.seq + 1 }));
+                  handleSelectView('inventory');
+                }}
+              />
+            </Suspense>
           )}
 
           {activeView === 'guide' && (
-            <GuideView
-              onNavigate={handleSelectView}
-              onOpenHardwareModal={() => openHardwareModal('receipt')}
-              onOpenCameraScanner={
-                devices.shouldHideCameraScanner ? undefined : () => setCameraModalOpen(true)
-              }
-              onOpenResetModal={
-                store.hasPermission('reports') ? () => setResetModalOpen(true) : undefined
-              }
-            />
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <GuideView
+                onNavigate={handleSelectView}
+                onOpenHardwareModal={() => openHardwareModal('receipt')}
+                onOpenCameraScanner={
+                  devices.shouldHideCameraScanner ? undefined : () => setCameraModalOpen(true)
+                }
+                onOpenResetModal={
+                  store.hasPermission('reports') ? () => setResetModalOpen(true) : undefined
+                }
+              />
+            </Suspense>
           )}
         </main>
       </div>
@@ -1104,65 +1355,70 @@ export function App() {
         }}
       />
 
-      <HardwareModal
-        isOpen={hardwareModalOpen}
-        initialTab={hardwareModalTab}
-        onClose={() => setHardwareModalOpen(false)}
-        hardware={devices.hardware}
-        printerLabel={devices.printerLabel}
-        printerConnected={devices.printerConnected}
-        labelPrinterLabel={devices.labelPrinterLabel}
-        labelPrinterConnected={devices.labelPrinterConnected}
-        serialScannerConnected={devices.serialScannerConnected}
-        physicalScannerDetected={devices.physicalScannerDetected}
-        physicalScannerSource={devices.physicalScannerSource}
-        shouldHideCameraScanner={devices.shouldHideCameraScanner}
-        lastScannedCode={devices.lastScannedCode}
-        statusMsg={devices.hardwareStatusMsg}
-        detected={devices.detected}
-        networkInfo={devices.networkInfo}
-        lanPrinters={devices.lanPrinters}
-        lanScanning={devices.lanScanning}
-        speakerHasToken={devices.speakerHasToken}
-        lastSpeakerNotice={devices.lastSpeakerNotice}
-        recentBankPayments={devices.recentBankPayments}
-        bankWebhookHasSecret={devices.bankWebhookHasSecret}
-        payosStatus={devices.payosStatus}
-        settings={store.settings}
-        onUpdateHardware={devices.updateHardware}
-        onScanDevices={() => void devices.refreshDetectedDevices({ autoReconnect: true, announce: true })}
-        onScanLanNetwork={(subnetPrefix, port) => void devices.scanLanNetwork(subnetPrefix, port)}
-        onTestLanPrinter={(host, port) => devices.testLanPrinter(host, port)}
-        onActivateLanReceiptPrinter={(host, port) => devices.activateLanReceiptPrinter(host, port)}
-        onActivateLanLabelPrinter={(host, port) => devices.activateLanLabelPrinter(host, port)}
-        onConnectSerialPrinter={() => void devices.connectSerialPrinter()}
-        onConnectUsbPrinter={() => void devices.connectUsbPrinter()}
-        onDisconnectPrinter={() => void devices.disconnectPrinter()}
-        onConnectLabelUsbPrinter={() => void devices.connectLabelUsbPrinter()}
-        onConnectLabelSerialPrinter={() => void devices.connectLabelSerialPrinter()}
-        onDisconnectLabelPrinter={() => void devices.disconnectLabelPrinter()}
-        onPrintTest={() => void devices.printTestPage(store.settings)}
-        onPrintLabelTest={() => void devices.printLabelTestPage(store.settings)}
-        onSaveTestPdf={() => void devices.saveTestPdfDirect(store.settings)}
-        onConnectHidScanner={() => void devices.connectHidScanner()}
-        onResetHidScanner={devices.resetHidScannerDetection}
-        onConnectSerialScanner={() => void devices.connectSerialScanner()}
-        onDisconnectSerialScanner={() => void devices.disconnectSerialScanner()}
-        onOpenCameraScanner={() => {
-          setHardwareModalOpen(false);
-          setCameraModalOpen(true);
-        }}
-        onSaveSpeakerToken={(token) => devices.saveSpeakerToken(token)}
-        onClearSpeakerToken={() => void devices.clearSpeakerToken()}
-        onTestSpeaker={() => void devices.testSpeaker(store.settings)}
-        onSaveBankWebhookSecret={(secret) => devices.saveBankWebhookSecret(secret)}
-        onClearBankWebhookSecret={() => void devices.clearBankWebhookSecret()}
-        systemSpeakerAutoMuted={devices.systemSpeakerAutoMuted}
-        onSavePayOSConfig={devices.savePayOSConfig}
-        onClearPayOSConfig={() => void devices.clearPayOSConfig()}
-        onConfirmPayOSWebhook={devices.confirmPayOSWebhook}
-        onTestPayOSWebhook={devices.testPayOSWebhook}
-      />
+      {hardwareModalOpen && (
+        <Suspense fallback={null}>
+          <HardwareModal
+            isOpen={hardwareModalOpen}
+            initialTab={hardwareModalTab}
+            onClose={() => setHardwareModalOpen(false)}
+            hardware={devices.hardware}
+            printerLabel={devices.printerLabel}
+            printerConnected={devices.printerConnected}
+            labelPrinterLabel={devices.labelPrinterLabel}
+            labelPrinterConnected={devices.labelPrinterConnected}
+            serialScannerConnected={devices.serialScannerConnected}
+            physicalScannerDetected={devices.physicalScannerDetected}
+            physicalScannerSource={devices.physicalScannerSource}
+            shouldHideCameraScanner={devices.shouldHideCameraScanner}
+            lastScannedCode={devices.lastScannedCode}
+            statusMsg={devices.hardwareStatusMsg}
+            detected={devices.detected}
+            networkInfo={devices.networkInfo}
+            suppressPrintNode={Boolean(selectedReceipt || transferQrSlip)}
+            lanPrinters={devices.lanPrinters}
+            lanScanning={devices.lanScanning}
+            speakerHasToken={devices.speakerHasToken}
+            lastSpeakerNotice={devices.lastSpeakerNotice}
+            recentBankPayments={devices.recentBankPayments}
+            bankWebhookHasSecret={devices.bankWebhookHasSecret}
+            payosStatus={devices.payosStatus}
+            settings={store.settings}
+            onUpdateHardware={devices.updateHardware}
+            onScanDevices={() => void devices.refreshDetectedDevices({ autoReconnect: true, announce: true })}
+            onScanLanNetwork={(subnetPrefix, port) => void devices.scanLanNetwork(subnetPrefix, port)}
+            onTestLanPrinter={(host, port) => devices.testLanPrinter(host, port)}
+            onActivateLanReceiptPrinter={(host, port) => devices.activateLanReceiptPrinter(host, port)}
+            onActivateLanLabelPrinter={(host, port) => devices.activateLanLabelPrinter(host, port)}
+            onConnectSerialPrinter={() => void devices.connectSerialPrinter()}
+            onConnectUsbPrinter={() => void devices.connectUsbPrinter()}
+            onDisconnectPrinter={() => void devices.disconnectPrinter()}
+            onConnectLabelUsbPrinter={() => void devices.connectLabelUsbPrinter()}
+            onConnectLabelSerialPrinter={() => void devices.connectLabelSerialPrinter()}
+            onDisconnectLabelPrinter={() => void devices.disconnectLabelPrinter()}
+            onPrintTest={() => void devices.printTestPage(store.settings)}
+            onPrintLabelTest={() => void devices.printLabelTestPage(store.settings)}
+            onSaveTestPdf={() => void devices.saveTestPdfDirect(store.settings)}
+            onConnectHidScanner={() => void devices.connectHidScanner()}
+            onResetHidScanner={devices.resetHidScannerDetection}
+            onConnectSerialScanner={() => void devices.connectSerialScanner()}
+            onDisconnectSerialScanner={() => void devices.disconnectSerialScanner()}
+            onOpenCameraScanner={() => {
+              setHardwareModalOpen(false);
+              setCameraModalOpen(true);
+            }}
+            onSaveSpeakerToken={(token) => devices.saveSpeakerToken(token)}
+            onClearSpeakerToken={() => void devices.clearSpeakerToken()}
+            onTestSpeaker={() => void devices.testSpeaker(store.settings)}
+            onSaveBankWebhookSecret={(secret) => devices.saveBankWebhookSecret(secret)}
+            onClearBankWebhookSecret={() => void devices.clearBankWebhookSecret()}
+            systemSpeakerAutoMuted={devices.systemSpeakerAutoMuted}
+            onSavePayOSConfig={devices.savePayOSConfig}
+            onClearPayOSConfig={() => void devices.clearPayOSConfig()}
+            onConfirmPayOSWebhook={devices.confirmPayOSWebhook}
+            onTestPayOSWebhook={devices.testPayOSWebhook}
+          />
+        </Suspense>
+      )}
 
       <OperatorSwitchModal
         isOpen={operatorModalOpen}
@@ -1172,27 +1428,56 @@ export function App() {
         onSwitchOperator={store.switchOperator}
         onOpenStaffAdmin={() => handleSelectView('staff')}
         canManageStaff={store.hasPermission('staffAdmin')}
-        onLogout={handleLogout}
       />
 
-      <CameraScannerModal
-        isOpen={cameraModalOpen}
-        onClose={() => setCameraModalOpen(false)}
-        onDetected={handleCameraDetected}
-      />
+      {cameraModalOpen && (
+        <Suspense fallback={null}>
+          <CameraScannerModal
+            isOpen={cameraModalOpen}
+            onClose={() => setCameraModalOpen(false)}
+            onDetected={handleCameraDetected}
+          />
+        </Suspense>
+      )}
 
-      <WindowsUpdateModal
-        key={`win-upd-${windowsModalOpen}-${windowsModalTab}`}
-        isOpen={windowsModalOpen}
-        onClose={() => setWindowsModalOpen(false)}
-        initialTab={windowsModalTab}
-        isInstallable={pwa.isInstallable}
-        isInstalled={pwa.isInstalled}
-        canUpdateSystem={store.hasPermission('reports')}
-        settings={store.settings}
-        onUpdateSettings={store.updateSettings}
-        onTriggerNativeInstall={pwa.install}
-        onRefreshServiceWorker={pwa.refreshServiceWorker}
+      {windowsModalOpen && (
+        <Suspense fallback={null}>
+          <WindowsUpdateModal
+            key={`win-upd-${windowsModalOpen}`}
+            isOpen={windowsModalOpen}
+            onClose={() => setWindowsModalOpen(false)}
+            canUpdateSystem={store.hasPermission('reports')}
+            settings={store.settings}
+            onUpdateSettings={store.updateSettings}
+            onRefreshServiceWorker={pwa.refreshServiceWorker}
+          />
+        </Suspense>
+      )}
+
+      <CommandPalette
+        isOpen={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        visibleViews={visibleNavItems.map((v) => ({ id: v.id, label: v.label }))}
+        products={store.products}
+        customers={store.customers}
+        invoices={store.invoices}
+        canAccessPos={store.hasPermission('pos')}
+        canAccessCredit={store.hasPermission('credit')}
+        canAccessReports={store.hasPermission('reports')}
+        onNavigate={handleSelectView}
+        onQuickAddToCart={(productId) => {
+          store.addToCart(productId, 'unit');
+          const prod = store.products.find((p) => p.id === productId);
+          handleSelectView('pos');
+          if (prod) {
+            showNotice(`Đã thêm 1 ${prod.unit} ${prod.name} vào giỏ hàng.`, 2200);
+          }
+        }}
+        onOpenInvoice={(invoiceId) => {
+          setSelectedReceiptId(invoiceId);
+        }}
+        onOpenHardware={() => openHardwareModal('receipt')}
+        onOpenUpdateModal={() => setWindowsModalOpen(true)}
       />
 
       <OfflineIndicator isOnline={isOnline} />

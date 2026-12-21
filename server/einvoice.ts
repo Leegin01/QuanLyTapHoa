@@ -687,9 +687,10 @@ export async function testProviderConnection(
   try {
     const probe = await fetch(safeUrl.toString(), {
       method: 'HEAD',
+      redirect: 'manual',
       signal: controller.signal,
     });
-    const reachable = probe.status > 0;
+    const reachable = probe.status > 0 && probe.status < 500;
     return {
       ok: true,
       mode: 'live',
@@ -1235,8 +1236,14 @@ export async function dispatchToProvider(
       method: 'POST',
       headers,
       body: requestBody,
+      redirect: 'manual',
       signal: controller.signal,
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(
+        `Cổng ${getProviderMeta(req.provider)?.name ?? req.provider} trả về chuyển hướng không hợp lệ (HTTP ${response.status}).`
+      );
+    }
     const text = await response.text();
 
     if (req.provider === 'vnpt') {

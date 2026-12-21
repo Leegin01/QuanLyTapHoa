@@ -37,6 +37,10 @@ import {
   normalizeScannedCode,
 } from '../utils/barcode';
 import {
+  computeInventoryValuation,
+  computeProductMarginPct,
+} from '../utils/analytics';
+import {
   downloadCsv,
   formatCsvCodeCell,
   formatDateTime,
@@ -111,6 +115,8 @@ interface InventoryViewProps {
   hideCameraScanner?: boolean;
   hidAutoBurstFlush?: boolean;
   onNotifyPhysicalScanner?: (code: string) => void;
+  initialAlertFilter?: 'all' | 'outOfStock' | 'lowStock' | 'expiring';
+  initialAlertFilterSeq?: number;
 }
 
 interface ProductFormState {
@@ -178,11 +184,25 @@ export function InventoryView({
   hideCameraScanner = false,
   hidAutoBurstFlush = true,
   onNotifyPhysicalScanner,
+  initialAlertFilter = 'all',
+  initialAlertFilterSeq = 0,
 }: InventoryViewProps) {
   const [activeTab, setActiveTab] = useState<'products' | 'history' | 'adjustments'>('products');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [alertFilter, setAlertFilter] = useState<'all' | 'lowStock' | 'expiring'>('all');
+  const [alertFilter, setAlertFilter] = useState<'all' | 'outOfStock' | 'lowStock' | 'expiring'>(
+    initialAlertFilter
+  );
+  const [sortBy, setSortBy] = useState<
+    'default' | 'stock_asc' | 'price_desc' | 'price_asc' | 'expiry_asc' | 'name_asc'
+  >('default');
+
+  useEffect(() => {
+    if (initialAlertFilterSeq > 0) {
+      setActiveTab('products');
+      setAlertFilter(initialAlertFilter);
+    }
+  }, [initialAlertFilter, initialAlertFilterSeq]);
 
   const availableCategories = useMemo(() => mergeProductCategories(products), [products]);
 
@@ -289,9 +309,10 @@ export function InventoryView({
 
   const filteredProducts = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    return products.filter((p) => {
+    const list = products.filter((p) => {
       if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
-      if (alertFilter === 'lowStock' && p.stock > p.minStock) return false;
+      if (alertFilter === 'outOfStock' && p.stock > 0) return false;
+      if (alertFilter === 'lowStock' && (p.stock <= 0 || p.stock > p.minStock)) return false;
       if (alertFilter === 'expiring') {
         const exp = getExpiryStatus(p.expiryDate);
         if (exp.tone !== 'warning' && exp.tone !== 'danger') return false;
@@ -303,19 +324,45 @@ export function InventoryView({
         Boolean(p.packSku && p.packSku.toLowerCase().includes(q))
       );
     });
-  }, [products, deferredSearch, categoryFilter, alertFilter]);
 
-  const summary = useMemo(() => {
-    const totalSkus = products.length;
-    const totalUnits = products.reduce((s, p) => s + p.stock, 0);
-    const inventoryValue = products.reduce((s, p) => s + p.costPrice * p.stock, 0);
-    const lowCount = products.filter((p) => p.stock <= p.minStock).length;
-    const expiringCount = products.filter((p) => {
-      const exp = getExpiryStatus(p.expiryDate);
-      return exp.tone === 'warning' || exp.tone === 'danger';
-    }).length;
-    return { totalSkus, totalUnits, inventoryValue, lowCount, expiringCount };
-  }, [products]);
+    if (sortBy === 'stock_asc') {
+      return [...list].sort((a, b) => a.stock - b.stock);
+    }
+    if (sortBy === 'price_desc') {
+      return [...list].sort((a, b) => b.sellPrice - a.sellPrice);
+    }
+    if (sortBy === 'price_asc') {
+      return [...list].sort((a, b) => a.sellPrice - b.sellPrice);
+    }
+    if (sortBy === 'expiry_asc') {
+      return [...list].sort((a, b) => {
+        if (!a.expiryDate && !b.expiryDate) return 0;
+        if (!a.expiryDate) return 1;
+        if (!b.expiryDate) return -1;
+        return new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime();
+      });
+    }
+    if (sortBy === 'name_asc') {
+      return [...list].sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    }
+    return list;
+  }, [products, deferredSearch, categoryFilter, alertFilter, sortBy]);
+
+  const valuation = useMemo(() => computeInventoryValuation(products), [products]);
+
+  const summary = useMemo(
+    () => ({
+      totalSkus: valuation.totalSkus,
+      totalUnits: valuation.totalUnits,
+      inventoryValue: valuation.totalCostValue,
+      retailValue: valuation.totalRetailValue,
+      avgMarginPct: valuation.avgMarginPct,
+      outOfStockCount: valuation.outOfStockCount,
+      lowCount: valuation.lowStockCount,
+      expiringCount: valuation.expiringCount + valuation.expiredCount,
+    }),
+    [valuation]
+  );
 
   const collectAllSkus = (extraCodes: string[] = []): Set<string> => {
     const set = new Set<string>();
@@ -923,7 +970,10 @@ export function InventoryView({
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <p className="text-xs text-slate-500">Tổng mặt hàng</p>
           <p className="font-mono-tabular text-xl font-bold text-slate-900 mt-1">
-            {summary.totalSkus} SKU · {summary.totalUnits} đv
+            {summary.totalSkus} SKU
+          </p>
+          <p className="text-[11px] text-slate-500 font-mono-tabular mt-1">
+            {summary.totalUnits} đơn vị tồn kho
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -931,25 +981,30 @@ export function InventoryView({
           <p className="font-mono-tabular text-xl font-bold text-slate-900 mt-1">
             {formatVND(summary.inventoryValue)}
           </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Sắp hết / Hết hàng</p>
-          <p
-            className={`font-mono-tabular text-xl font-bold mt-1 ${
-              summary.lowCount > 0 ? 'text-amber-600' : 'text-emerald-700'
-            }`}
-          >
-            {summary.lowCount} SKU
+          <p className="text-[11px] text-slate-500 font-mono-tabular mt-1">
+            Bán dự kiến: {formatVND(summary.retailValue)}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Sắp hết hạn (&le;30 ngày)</p>
+          <p className="text-xs text-slate-500">Biên lãi gộp TB</p>
+          <p className="font-mono-tabular text-xl font-bold text-teal-700 mt-1">
+            {summary.avgMarginPct}%
+          </p>
+          <p className="text-[11px] text-slate-500 font-mono-tabular mt-1">
+            Hết hàng: {summary.outOfStockCount} · Sắp hết: {summary.lowCount}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <p className="text-xs text-slate-500">Cận / Hết hạn (&le;30 ngày)</p>
           <p
             className={`font-mono-tabular text-xl font-bold mt-1 ${
               summary.expiringCount > 0 ? 'text-amber-600' : 'text-emerald-700'
             }`}
           >
             {summary.expiringCount} SKU
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            {summary.expiringCount > 0 ? 'Ưu tiên đẩy bán hoặc kiểm kho' : 'Tình trạng hạn dùng tốt'}
           </p>
         </div>
       </div>
@@ -1125,12 +1180,37 @@ export function InventoryView({
                 ))}
               </select>
 
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as
+                      | 'default'
+                      | 'stock_asc'
+                      | 'price_desc'
+                      | 'price_asc'
+                      | 'expiry_asc'
+                      | 'name_asc'
+                  )
+                }
+                aria-label="Sắp xếp sản phẩm"
+                className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+              >
+                <option value="default">Sắp xếp: Mặc định</option>
+                <option value="stock_asc">Tồn thấp → cao</option>
+                <option value="price_desc">Giá bán cao → thấp</option>
+                <option value="price_asc">Giá bán thấp → cao</option>
+                <option value="expiry_asc">Hạn dùng gần nhất</option>
+                <option value="name_asc">Tên A → Z</option>
+              </select>
+
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit overflow-x-auto max-w-full">
                 {(
                   [
-                    { id: 'all', label: 'Tất cả' },
-                    { id: 'lowStock', label: 'Sắp hết hàng' },
-                    { id: 'expiring', label: 'Cận / Hết hạn' },
+                    { id: 'all', label: `Tất cả (${summary.totalSkus})` },
+                    { id: 'outOfStock', label: `Hết hàng (${summary.outOfStockCount})` },
+                    { id: 'lowStock', label: `Sắp hết (${summary.lowCount})` },
+                    { id: 'expiring', label: `Cận hạn (${summary.expiringCount})` },
                   ] as const
                 ).map((f) => (
                   <button
@@ -1152,10 +1232,10 @@ export function InventoryView({
 
           {/* Product Table */}
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+            <div className="overflow-x-auto overflow-y-auto max-h-[48vh]">
+              <table className="w-full min-w-[960px] text-left border-collapse">
+                <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
+                  <tr className="text-xs font-medium text-slate-600">
                     <th className="py-2.5 px-4">Mã SKU</th>
                     <th className="py-2.5 px-4">Tên sản phẩm</th>
                     <th className="py-2.5 px-4">Danh mục</th>
@@ -1218,11 +1298,12 @@ export function InventoryView({
                             <p className="font-semibold text-slate-900">
                               {formatVND(product.sellPrice)}
                             </p>
-                            {product.packPrice && product.packUnit && (
-                              <p className="text-[11px] text-slate-500">
-                                {formatVND(product.packPrice)}/{product.packUnit}
-                              </p>
-                            )}
+                            <p className="text-[11px] text-emerald-700">
+                              Lãi {computeProductMarginPct(product.costPrice, product.sellPrice)}%
+                              {product.packPrice && product.packUnit
+                                ? ` · ${formatVND(product.packPrice)}/${product.packUnit}`
+                                : ''}
+                            </p>
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono-tabular font-semibold text-slate-900 whitespace-nowrap">
                             {product.stock}
@@ -1325,10 +1406,10 @@ export function InventoryView({
       {activeTab === 'history' && (
         /* Stock-in History Table */
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+          <div className="overflow-x-auto overflow-y-auto max-h-[48vh]">
+            <table className="w-full min-w-[840px] text-left border-collapse">
+              <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
+                <tr className="text-xs font-medium text-slate-600">
                   <th className="py-2.5 px-4">Mã phiếu</th>
                   <th className="py-2.5 px-4">Thời gian</th>
                   <th className="py-2.5 px-4">Sản phẩm</th>
@@ -1379,10 +1460,10 @@ export function InventoryView({
       {activeTab === 'adjustments' && (
         /* Stock Adjustments History Table */
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+          <div className="overflow-x-auto overflow-y-auto max-h-[48vh]">
+            <table className="w-full min-w-[820px] text-left border-collapse">
+              <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
+                <tr className="text-xs font-medium text-slate-600">
                   <th className="py-2.5 px-4">Mã phiếu</th>
                   <th className="py-2.5 px-4">Thời gian</th>
                   <th className="py-2.5 px-4">Sản phẩm</th>

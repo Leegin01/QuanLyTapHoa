@@ -69,7 +69,9 @@ interface HardwareModalProps {
   networkInfo: {
     hostname: string;
     interfaces: NetworkInterfaceInfo[];
+    localOnlyMode?: boolean;
   };
+  suppressPrintNode?: boolean;
   lanPrinters: DiscoveredLanPrinterInfo[];
   lanScanning: boolean;
   speakerHasToken: boolean;
@@ -172,6 +174,7 @@ export function HardwareModal({
   onClearPayOSConfig,
   onConfirmPayOSWebhook,
   onTestPayOSWebhook,
+  suppressPrintNode = false,
 }: HardwareModalProps) {
   const [activeTab, setActiveTab] = useState<HardwareTab>(initialTab ?? 'receipt');
   const [subnetInput, setSubnetInput] = useState<string>('');
@@ -1701,7 +1704,9 @@ export function HardwareModal({
                     </ul>
                   )}
                   <p className="text-[11px] text-slate-500">
-                    Mở ứng dụng chế độ máy chủ trên Windows để điện thoại/tablet chung Wi-Fi quét QR đăng nhập bán hàng.
+                    {networkInfo.localOnlyMode
+                      ? 'Bản Windows (.exe) hiện chạy chế độ nội bộ an toàn trên máy thu ngân (chỉ máy này truy cập, máy in LAN/Wi-Fi 9100 vẫn in trực tiếp bình thường). Để dùng điện thoại chung Wi-Fi, hãy khởi chạy bản máy chủ web hoặc đặt HOST=0.0.0.0.'
+                      : 'Mở ứng dụng chế độ máy chủ trên Windows để điện thoại/tablet chung Wi-Fi quét QR đăng nhập bán hàng.'}
                   </p>
                 </div>
 
@@ -1850,25 +1855,27 @@ export function HardwareModal({
         </div>
 
         {/* Hidden printable test receipt when browser system print dialog is chosen */}
-        <div
-          id="printable-receipt"
-          data-paper={hardware.paperSize}
-          className="hidden print:block p-5 bg-white text-slate-900 text-center space-y-2.5"
-        >
-          <p className="font-display text-base font-bold">{settings.storeName}</p>
-          <p className="text-xs font-semibold text-teal-700">KIỂM TRA IN ẤN HỆ THỐNG</p>
-          <p className="text-xs font-mono-tabular">
-            Khổ giấy: {hardware.paperSize.toUpperCase()} · {formatDateTime(new Date().toISOString())}
-          </p>
-          <div className="flex justify-center py-1">
-            <QrCodeSvg
-              value={`POS-TEST-${settings.storeName}-${hardware.paperSize}`}
-              size={110}
-              label="Mã QR kiểm tra in"
-            />
+        {!suppressPrintNode && (
+          <div
+            id="printable-receipt"
+            data-paper={hardware.paperSize}
+            className="hidden print:block p-5 bg-white text-slate-900 text-center space-y-2.5"
+          >
+            <p className="font-display text-base font-bold">{settings.storeName}</p>
+            <p className="text-xs font-semibold text-teal-700">KIỂM TRA IN ẤN HỆ THỐNG</p>
+            <p className="text-xs font-mono-tabular">
+              Khổ giấy: {hardware.paperSize.toUpperCase()} · {formatDateTime(new Date().toISOString())}
+            </p>
+            <div className="flex justify-center py-1">
+              <QrCodeSvg
+                value={`POS-TEST-${settings.storeName}-${hardware.paperSize}`}
+                size={110}
+                label="Mã QR kiểm tra in"
+              />
+            </div>
+            <p className="text-xs">Kết nối in hệ thống hoạt động bình thường!</p>
           </div>
-          <p className="text-xs">Kết nối in hệ thống hoạt động bình thường!</p>
-        </div>
+        )}
       </div>
     </div>
   );

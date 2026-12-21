@@ -175,7 +175,10 @@ export async function loadFromDesktopDisk(): Promise<{
   }
 }
 
-export async function persistToLocalWindowsStorage(jsonPayload: string): Promise<{
+export async function persistToLocalWindowsStorage(
+  jsonPayload: string,
+  opts?: { sync?: boolean }
+): Promise<{
   ok: boolean;
   savedAt?: string;
   mode: LocalStorageMetadata['mode'];
@@ -184,20 +187,38 @@ export async function persistToLocalWindowsStorage(jsonPayload: string): Promise
   storeFilePath?: string;
 }> {
   // 1. Electron Windows Desktop App -> write atomically directly to customer's Windows drive
-  if (typeof window !== 'undefined' && window.desktopRuntime?.saveLocalStore) {
-    try {
-      const res = await window.desktopRuntime.saveLocalStore(jsonPayload);
-      if (res.ok) {
-        return {
-          ok: true,
-          savedAt: res.savedAt ?? new Date().toISOString(),
-          mode: 'electron_disk',
-          dataDir: res.dataDir,
-          storeFilePath: res.storeFilePath,
-        };
+  if (typeof window !== 'undefined') {
+    if (opts?.sync && window.desktopRuntime?.saveLocalStoreSync) {
+      try {
+        const res = window.desktopRuntime.saveLocalStoreSync(jsonPayload);
+        if (res.ok) {
+          return {
+            ok: true,
+            savedAt: res.savedAt ?? new Date().toISOString(),
+            mode: 'electron_disk',
+            dataDir: res.dataDir,
+            storeFilePath: res.storeFilePath,
+          };
+        }
+      } catch {
+        // Fall through to async path
       }
-    } catch {
-      // Fall through cleanly
+    }
+    if (window.desktopRuntime?.saveLocalStore) {
+      try {
+        const res = await window.desktopRuntime.saveLocalStore(jsonPayload);
+        if (res.ok) {
+          return {
+            ok: true,
+            savedAt: res.savedAt ?? new Date().toISOString(),
+            mode: 'electron_disk',
+            dataDir: res.dataDir,
+            storeFilePath: res.storeFilePath,
+          };
+        }
+      } catch {
+        // Fall through cleanly
+      }
     }
   }
 

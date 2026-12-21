@@ -558,7 +558,7 @@ export function CashbookView({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full min-w-[680px] text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-600">
                   <th className="py-2.5 px-4">Thời gian</th>

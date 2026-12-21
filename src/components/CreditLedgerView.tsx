@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   CheckCircle2,
@@ -6,12 +6,19 @@ import {
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
-import { BankPaymentEvent, Customer, DebtTransaction, StoreSettings } from '../types/store';
+import {
+  BankPaymentEvent,
+  Customer,
+  DebtTransaction,
+  PayOSDynamicQrResult,
+  StoreSettings,
+} from '../types/store';
 import { findMatchingBankPayment } from '../utils/bankPaymentMatch';
 import {
   downloadCsv,
@@ -58,6 +65,22 @@ interface CreditLedgerViewProps {
     skipSpeaker?: boolean;
   }) => void;
   recentBankPayments?: BankPaymentEvent[];
+  consumedBankEventIds?: string[];
+  onConsumeBankEvent?: (eventId: string) => void;
+  hasAnnouncedBankEvent?: (eventId: string) => boolean;
+  payosConfigured?: boolean;
+  usePayosDynamicQr?: boolean;
+  onCreatePayOSQr?: (opts: {
+    amount: number;
+    reference?: string;
+    description?: string;
+  }) => Promise<{ ok: true; data: PayOSDynamicQrResult } | { ok: false; message: string }>;
+  onCheckPayOSStatus?: (orderCode: number) => Promise<{
+    ok: boolean;
+    status?: string;
+    paid?: boolean;
+  }>;
+  onOpenPayOSSetup?: () => void;
 }
 
 export function CreditLedgerView({
@@ -72,9 +95,18 @@ export function CreditLedgerView({
   onPrintTransferQr,
   onPaymentCollected,
   recentBankPayments = [],
+  consumedBankEventIds = [],
+  onConsumeBankEvent,
+  hasAnnouncedBankEvent,
+  payosConfigured = false,
+  usePayosDynamicQr = false,
+  onCreatePayOSQr,
+  onCheckPayOSStatus,
+  onOpenPayOSSetup,
 }: CreditLedgerViewProps) {
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'owing' | 'settled'>('all');
+  const [sortBy, setSortBy] = useState<'balance_desc' | 'name_asc' | 'recent'>('balance_desc');
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -93,6 +125,12 @@ export function CreditLedgerView({
   const [payQrSessionStartIso, setPayQrSessionStartIso] = useState<string>(() =>
     new Date().toISOString()
   );
+  const [payosQr, setPayosQr] = useState<PayOSDynamicQrResult | null>(null);
+  const [payosLoading, setPayosLoading] = useState(false);
+  const [payosError, setPayosError] = useState('');
+  const [preferStaticQr, setPreferStaticQr] = useState(false);
+  const [payosRefreshSeq, setPayosRefreshSeq] = useState(0);
+  const [checkingPayosStatus, setCheckingPayosStatus] = useState(false);
 
   const storeBankAccounts = useMemo(() => getStoreBankAccounts(settings), [settings]);
   const activePayAccount = useMemo(
@@ -122,7 +160,7 @@ export function CreditLedgerView({
 
   const filteredCustomers = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    return customers.filter((c) => {
+    const list = customers.filter((c) => {
       if (filterStatus === 'owing' && c.balance <= 0) return false;
       if (filterStatus === 'settled' && c.balance > 0) return false;
       if (!q) return true;
@@ -132,7 +170,14 @@ export function CreditLedgerView({
         c.address.toLowerCase().includes(q)
       );
     });
-  }, [customers, deferredSearch, filterStatus]);
+    return [...list].sort((a, b) => {
+      if (sortBy === 'name_asc') return a.name.localeCompare(b.name, 'vi');
+      if (sortBy === 'recent') {
+        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      }
+      return b.balance - a.balance;
+    });
+  }, [customers, deferredSearch, filterStatus, sortBy]);
 
   const openAddModal = () => {
     setEditingCustomer(null);
@@ -184,7 +229,13 @@ export function CreditLedgerView({
       return;
     }
     const collectedAmount = Math.round(amount);
-    const alreadyAnnounced = Boolean(matchedPayBankPayment);
+    const alreadyAnnounced = Boolean(
+      matchedPayBankPayment &&
+        (hasAnnouncedBankEvent ? hasAnnouncedBankEvent(matchedPayBankPayment.id) : true)
+    );
+    if (matchedPayBankPayment) {
+      onConsumeBankEvent?.(matchedPayBankPayment.id);
+    }
     onRecordDebtPayment(payingCustomer.id, collectedAmount, payNote, payMethod);
     onPaymentCollected?.({
       amount: collectedAmount,
@@ -196,6 +247,8 @@ export function CreditLedgerView({
     setPayingCustomer(null);
     setPayAmount('');
     setPayNote('');
+    setPayosQr(null);
+    setPayosError('');
   };
 
   const handleConfirmCharge = (e: React.FormEvent) => {
@@ -249,21 +302,112 @@ export function CreditLedgerView({
   };
 
   const parsedPayAmount = Number(payAmount) || 0;
+  const payosModeEnabled = Boolean(payosConfigured && usePayosDynamicQr && !preferStaticQr);
+
+  const unconsumedBankPayments = useMemo(() => {
+    if (consumedBankEventIds.length === 0) return recentBankPayments;
+    const consumedSet = new Set(consumedBankEventIds);
+    return recentBankPayments.filter((ev) => !consumedSet.has(ev.id));
+  }, [recentBankPayments, consumedBankEventIds]);
+
   const matchedPayBankPayment = useMemo(() => {
     if (
       !payingCustomer ||
       payMethod !== 'transfer' ||
       parsedPayAmount <= 0 ||
-      recentBankPayments.length === 0
+      unconsumedBankPayments.length === 0
     ) {
       return null;
     }
-    return findMatchingBankPayment(recentBankPayments, {
+    if (payosQr) {
+      const byOrderCode = findMatchingBankPayment(unconsumedBankPayments, {
+        amount: parsedPayAmount,
+        reference: String(payosQr.orderCode),
+        sinceIso: payQrSessionStartIso,
+      });
+      if (byOrderCode) return byOrderCode;
+    }
+    return findMatchingBankPayment(unconsumedBankPayments, {
       amount: parsedPayAmount,
       reference: `TRA-NO-${payingCustomer.id.toUpperCase()}`,
       sinceIso: payQrSessionStartIso,
     });
-  }, [payingCustomer, payMethod, parsedPayAmount, recentBankPayments, payQrSessionStartIso]);
+  }, [
+    payingCustomer,
+    payMethod,
+    parsedPayAmount,
+    unconsumedBankPayments,
+    payQrSessionStartIso,
+    payosQr,
+  ]);
+
+  const onCreatePayOSQrRef = useRef(onCreatePayOSQr);
+  onCreatePayOSQrRef.current = onCreatePayOSQr;
+  const onCheckPayOSStatusRef = useRef(onCheckPayOSStatus);
+  onCheckPayOSStatusRef.current = onCheckPayOSStatus;
+
+  useEffect(() => {
+    if (
+      !payingCustomer ||
+      payMethod !== 'transfer' ||
+      !payosModeEnabled ||
+      parsedPayAmount < 1000 ||
+      !onCreatePayOSQrRef.current
+    ) {
+      setPayosQr(null);
+      setPayosLoading(false);
+      setPayosError('');
+      return;
+    }
+
+    let cancelled = false;
+    setPayosLoading(true);
+    setPayosError('');
+    setPayosQr(null);
+
+    const refCode = `TRA-NO-${payingCustomer.id.toUpperCase()}`;
+    const timer = window.setTimeout(() => {
+      const creator = onCreatePayOSQrRef.current;
+      if (!creator) return;
+      void creator({
+        amount: Math.round(parsedPayAmount),
+        reference: refCode,
+        description: `TRA NO ${payingCustomer.name}`,
+      }).then((res) => {
+        if (cancelled) return;
+        setPayosLoading(false);
+        if (res.ok) {
+          setPayosQr(res.data);
+          setPayosError('');
+        } else {
+          setPayosQr(null);
+          setPayosError(res.message);
+        }
+      });
+    }, 550);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [payingCustomer, payMethod, payosModeEnabled, parsedPayAmount, payosRefreshSeq]);
+
+  useEffect(() => {
+    if (
+      !payingCustomer ||
+      payMethod !== 'transfer' ||
+      !payosQr ||
+      matchedPayBankPayment ||
+      !onCheckPayOSStatusRef.current
+    ) {
+      return;
+    }
+    const orderCode = payosQr.orderCode;
+    const interval = window.setInterval(() => {
+      void onCheckPayOSStatusRef.current?.(orderCode);
+    }, 2500);
+    return () => window.clearInterval(interval);
+  }, [payingCustomer, payMethod, payosQr, matchedPayBankPayment]);
 
   return (
     <div className="space-y-5">
@@ -323,27 +467,42 @@ export function CreditLedgerView({
             className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
           />
         </div>
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
-          {(
-            [
-              { id: 'all', label: 'Tất cả' },
-              { id: 'owing', label: 'Đang nợ' },
-              { id: 'settled', label: 'Đã tất toán' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setFilterStatus(t.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                filterStatus === t.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <select
+            value={sortBy}
+            onChange={(e) =>
+              setSortBy(e.target.value as 'balance_desc' | 'name_asc' | 'recent')
+            }
+            aria-label="Sắp xếp khách hàng"
+            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+          >
+            <option value="balance_desc">Nợ cao nhất</option>
+            <option value="name_asc">Tên A → Z</option>
+            <option value="recent">Cập nhật gần nhất</option>
+          </select>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
+            {(
+              [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'owing', label: 'Đang nợ' },
+                { id: 'settled', label: 'Đã tất toán' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setFilterStatus(t.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  filterStatus === t.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -356,7 +515,7 @@ export function CreditLedgerView({
             </h2>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full min-w-[600px] text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
                   <th className="py-2.5 px-4">Khách hàng</th>
@@ -750,20 +909,58 @@ export function CreditLedgerView({
                 />
               </div>
 
-              {payMethod === 'transfer' && !activePayAccount && (
-                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
-                  Chưa cấu hình tài khoản ngân hàng / ví QR trong mục Báo cáo &amp; Cài đặt nên chưa
-                  thể tạo mã QR thu nợ.
-                </p>
+              {payMethod === 'transfer' && !activePayAccount && !payosModeEnabled && (
+                <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 space-y-1">
+                  <p>
+                    Chưa cấu hình tài khoản ngân hàng / PayOS trong mục Báo cáo &amp; Cài đặt hoặc
+                    Thiết bị quầy.
+                  </p>
+                  {onOpenPayOSSetup && (
+                    <button
+                      type="button"
+                      onClick={onOpenPayOSSetup}
+                      className="font-semibold text-teal-800 underline"
+                    >
+                      Mở cài đặt PayOS / Ngân hàng
+                    </button>
+                  )}
+                </div>
               )}
 
-              {payMethod === 'transfer' && activePayAccount && parsedPayAmount > 0 && (
-                <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2">
-                  {storeBankAccounts.length > 1 && (
+              {payMethod === 'transfer' && parsedPayAmount > 0 && (payosModeEnabled || activePayAccount) && (
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-semibold text-teal-800">
+                      {payosModeEnabled ? 'QR động PayOS (Tự động đối soát)' : `Mã ${activeQrMeta.shortLabel} thu nợ`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {payosConfigured && usePayosDynamicQr && activePayAccount && (
+                        <button
+                          type="button"
+                          onClick={() => setPreferStaticQr((prev) => !prev)}
+                          className="text-[11px] font-medium text-teal-700 hover:underline"
+                        >
+                          {preferStaticQr ? 'Dùng QR động PayOS' : 'Dùng QR tĩnh cửa hàng'}
+                        </button>
+                      )}
+                      {payosModeEnabled && !payosLoading && (
+                        <button
+                          type="button"
+                          onClick={() => setPayosRefreshSeq((n) => n + 1)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Tạo mã mới
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {(!payosModeEnabled || !payosQr) && storeBankAccounts.length > 1 && (
                     <div className="flex flex-wrap gap-1.5">
                       {storeBankAccounts.map((acc) => {
                         const meta = getQrProviderMeta(acc.qrType);
-                        const isActive = activePayAccount.id === acc.id;
+                        const isActive = activePayAccount?.id === acc.id;
                         return (
                           <button
                             key={acc.id}
@@ -782,32 +979,86 @@ export function CreditLedgerView({
                     </div>
                   )}
 
-                  <div className="flex items-center gap-3">
-                    <QrCodeSvg
-                      value={buildQrForBankAccount({
-                        account: activePayAccount,
-                        fallbackSettings: settings,
-                        amount: parsedPayAmount,
-                        purpose: `TRA NO ${payingCustomer.name}`,
-                      })}
-                      size={88}
-                      label={`Mã ${activeQrMeta.shortLabel} thu nợ`}
-                    />
-                    <div className="text-xs space-y-0.5 min-w-0 flex-1">
-                      <p className="font-semibold text-slate-800">
-                        Mã {activeQrMeta.shortLabel} thu nợ
-                      </p>
-                      <p className="text-slate-600">
-                        {activePayAccount.bankName || activeQrMeta.shortLabel} ·{' '}
-                        <span className="font-mono-tabular">
-                          {activePayAccount.accountNumber || activePayAccount.merchantId}
-                        </span>
-                      </p>
-                      <p className="font-mono-tabular font-semibold text-teal-700">
-                        {formatVND(parsedPayAmount)}
-                      </p>
+                  {payosModeEnabled && payosLoading && (
+                    <p className="text-xs text-slate-500">
+                      Đang tạo mã QR động PayOS cho {formatVND(parsedPayAmount)}...
+                    </p>
+                  )}
+
+                  {payosModeEnabled && payosError && (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                      PayOS chưa tạo được QR động ({payosError}) —{' '}
+                      {activePayAccount ? 'đang hiển thị mã QR tĩnh của cửa hàng.' : 'vui lòng thử lại.'}
+                    </p>
+                  )}
+
+                  {payosModeEnabled && payosQr ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-3">
+                        <QrCodeSvg
+                          value={payosQr.qrCode}
+                          size={96}
+                          label={`Mã PayOS thu nợ #${payosQr.orderCode}`}
+                        />
+                        <div className="text-xs space-y-0.5 min-w-0 flex-1">
+                          <p className="font-semibold text-slate-800">
+                            Đơn PayOS <span className="font-mono-tabular">#{payosQr.orderCode}</span>
+                          </p>
+                          <p className="text-slate-600 truncate">
+                            {payosQr.accountName || settings.bankOwner} ·{' '}
+                            <span className="font-mono-tabular">{payosQr.accountNumber}</span>
+                          </p>
+                          <p className="font-mono-tabular font-semibold text-teal-700">
+                            {formatVND(payosQr.amount)}
+                          </p>
+                          {onCheckPayOSStatus && !matchedPayBankPayment && (
+                            <button
+                              type="button"
+                              disabled={checkingPayosStatus}
+                              onClick={() => {
+                                setCheckingPayosStatus(true);
+                                void onCheckPayOSStatus(payosQr.orderCode).finally(() =>
+                                  setCheckingPayosStatus(false)
+                                );
+                              }}
+                              className="mt-1 inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${checkingPayosStatus ? 'animate-spin' : ''}`} />
+                              Kiểm tra tiền về
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  ) : activePayAccount ? (
+                    <div className="flex items-center gap-3">
+                      <QrCodeSvg
+                        value={buildQrForBankAccount({
+                          account: activePayAccount,
+                          fallbackSettings: settings,
+                          amount: parsedPayAmount,
+                          purpose: `TRA NO ${payingCustomer.name}`,
+                        })}
+                        size={88}
+                        label={`Mã ${activeQrMeta.shortLabel} thu nợ`}
+                      />
+                      <div className="text-xs space-y-0.5 min-w-0 flex-1">
+                        <p className="font-semibold text-slate-800">
+                          Mã {activeQrMeta.shortLabel} thu nợ
+                        </p>
+                        <p className="text-slate-600">
+                          {activePayAccount.bankName || activeQrMeta.shortLabel} ·{' '}
+                          <span className="font-mono-tabular">
+                            {activePayAccount.accountNumber || activePayAccount.merchantId}
+                          </span>
+                        </p>
+                        <p className="font-mono-tabular font-semibold text-teal-700">
+                          {formatVND(parsedPayAmount)}
+                        </p>
+                      </div>
+                    </div>
+                  ) : null}
+
                   {matchedPayBankPayment && (
                     <div className="bg-emerald-50 border border-emerald-300 rounded px-2.5 py-2 flex items-center gap-2 text-xs text-emerald-900">
                       <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -817,20 +1068,23 @@ export function CreditLedgerView({
                       </span>
                     </div>
                   )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onPrintTransferQr({
-                        amount: parsedPayAmount,
-                        reference: `TRA-NO-${payingCustomer.id.toUpperCase()}`,
-                        accountId: activePayAccount.id,
-                      })
-                    }
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    In phiếu QR thu nợ ({formatVND(parsedPayAmount)})
-                  </button>
+
+                  {activePayAccount && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPrintTransferQr({
+                          amount: parsedPayAmount,
+                          reference: `TRA-NO-${payingCustomer.id.toUpperCase()}`,
+                          accountId: activePayAccount.id,
+                        })
+                      }
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      In phiếu QR thu nợ ({formatVND(parsedPayAmount)})
+                    </button>
+                  )}
                 </div>
               )}
 
